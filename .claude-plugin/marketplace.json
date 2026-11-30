@@ -1,0 +1,11 @@
+{
+  "name": "whiplash",
+  "owner": { "name": "qw1840317740" },
+  "plugins": [
+    {
+      "name": "whiplash",
+      "source": "./",
+      "description": "Keep coding agents working until the task is verifiably done."
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "description": "whiplash: block premature stops while a .whiplash task is active",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/whiplash/scripts/whiplash.py\" hook-stop",
+            "timeout": 1000
+          }
+        ]
+      }
+    ]
+  }
+}
