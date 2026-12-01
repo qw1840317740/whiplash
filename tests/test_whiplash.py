@@ -107,6 +107,9 @@ class WhiplashTest(unittest.TestCase):
         out = self.stop("<whiplash>BLOCKED: need the Stripe API key for staging</whiplash>")
         self.assertNotIn("decision", out)
         self.assertEqual(self.state()["status"], "blocked")
+        # the human answers and work resumes: the next premature stop is blocked again
+        self.assertEqual(self.stop("ok, using Stripe test keys now. Done for today.")["decision"], "block")
+        self.assertEqual(self.state()["status"], "running")
 
     def test_blocked_can_be_disabled(self):
         self.init("--no-blocked")

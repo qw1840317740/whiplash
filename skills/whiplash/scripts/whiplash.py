@@ -289,6 +289,7 @@ def decide(root: Path, state: dict, hook: dict) -> tuple[str, str | None, dict]:
         return "allow", None, state
 
     # No (valid) marker: the agent is trying to stop early.
+    state["status"] = "running"  # e.g. the human answered a BLOCKED question and work resumed
     state["nudges"] = int(state.get("nudges", 0)) + 1
     fp = fingerprint(root)
     state["stall"] = int(state.get("stall", 0)) + 1 if fp == state.get("last_fingerprint") else 0

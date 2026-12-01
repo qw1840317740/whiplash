@@ -1,6 +1,9 @@
 {
   "name": "whiplash",
-  "owner": { "name": "qw1840317740" },
+  "description": "whiplash: keep Claude Code / Codex working until the task is verifiably done.",
+  "owner": {
+    "name": "qw1840317740"
+  },
   "plugins": [
     {
       "name": "whiplash",

@@ -2,8 +2,19 @@
   "name": "whiplash",
   "version": "0.1.0",
   "description": "Keep Claude Code / Codex working on long, hard tasks until they are actually done: a plan-driven work protocol plus a Stop hook that blocks premature stops.",
-  "author": { "name": "qw1840317740" },
+  "author": {
+    "name": "qw1840317740"
+  },
   "repository": "https://github.com/qw1840317740/whiplash",
   "license": "MIT",
-  "keywords": ["autonomy", "stop-hook", "long-running", "persistence", "codex", "claude-code"]
+  "keywords": [
+    "autonomy",
+    "stop-hook",
+    "long-running",
+    "persistence",
+    "codex",
+    "claude-code"
+  ],
+  "icon": "assets/icon.png",
+  "homepage": "https://github.com/qw1840317740/whiplash"
 }

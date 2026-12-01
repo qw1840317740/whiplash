@@ -1,0 +1,14 @@
+name: 💡 Feature request
+description: An idea to make agents finish more reliably
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What does your agent do that you want to stop?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Proposed behaviour
