@@ -329,8 +329,8 @@ class WhiplashTest(unittest.TestCase):
         self.init("--notify", cmd)
         self.stop("<whiplash>BLOCKED: need the production database URL</whiplash>")
         import time
-        for _ in range(50):
-            if marker.exists():
+        for _ in range(100):  # the notify command runs detached; wait for it to finish writing
+            if marker.exists() and marker.read_text():
                 break
             time.sleep(0.1)
         self.assertEqual(marker.read_text(), "blocked")
