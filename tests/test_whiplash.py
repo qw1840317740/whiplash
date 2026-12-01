@@ -11,9 +11,16 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "whiplash" / "scripts" / "whiplash.py"
 
 
-def run(args, cwd, stdin=None):
+SESSION_VARS = ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")
+
+
+def run(args, cwd, stdin=None, agent_session=None):
+    """Run the script. agent_session simulates being called from inside an agent."""
+    env = {k: v for k, v in os.environ.items() if k not in SESSION_VARS}
+    if agent_session:
+        env["CLAUDE_CODE_SESSION_ID"] = agent_session
     return subprocess.run(
-        [sys.executable, str(SCRIPT), *args], cwd=cwd, input=stdin,
+        [sys.executable, str(SCRIPT), *args], cwd=cwd, input=stdin, env=env,
         capture_output=True, text=True, timeout=60,
     )
 
@@ -32,9 +39,9 @@ class WhiplashTest(unittest.TestCase):
         r = run(["init", "build the thing", *extra], self.dir)
         self.assertEqual(r.returncode, 0, r.stderr)
 
-    def stop(self, message, cwd=None, **extra):
+    def stop(self, message, cwd=None, session="s1", **extra):
         payload = {
-            "session_id": "s1", "turn_id": "t1", "cwd": str(cwd or self.dir),
+            "session_id": session, "turn_id": "t1", "cwd": str(cwd or self.dir),
             "hook_event_name": "Stop", "stop_hook_active": False,
             "last_assistant_message": message, "transcript_path": None,
             "model": "m", "permission_mode": "default", **extra,
@@ -195,13 +202,145 @@ class WhiplashTest(unittest.TestCase):
             "    msg = '<whiplash>DONE</whiplash>'\n"
             "else:\n"
             "    msg = 'tired'\n"
-            f"p = {{'cwd': '.', 'last_assistant_message': msg}}\n"
+            f"p = {{'cwd': '.', 'session_id': 'round' + str(n), 'last_assistant_message': msg + ' (whiplash)'}}\n"
             f"subprocess.run([sys.executable, {str(SCRIPT)!r}, 'hook-stop'], input=json.dumps(p), text=True)\n"
         )
         r = run(["loop", "--agent", f"{sys.executable} {agent}", "--max-rounds", "4"], self.dir)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("DONE", r.stdout)
         self.assertEqual((self.dir / "count").read_text(), "2")
+
+    # ---- v0.2: session isolation -------------------------------------------------
+    def test_bound_to_arming_session(self):
+        self.assertEqual(run(["init", "g"], self.dir, agent_session="owner").returncode, 0)
+        self.assertEqual(self.state()["session_id"], "owner")
+        self.assertEqual(self.stop("bye", session="other"), {})          # other session untouched
+        self.assertEqual(self.stop("bye", session="owner")["decision"], "block")
+
+    def test_unowned_task_claimed_by_aware_session_only(self):
+        self.init()  # armed from a terminal: no owner yet
+        unrelated = self.dir / "unrelated.jsonl"
+        unrelated.write_text(json.dumps({"type": "user", "message": {"content": "fix the css"}}) + "\n")
+        self.assertEqual(self.stop("done with css", session="x", transcript_path=str(unrelated)), {})
+        self.assertEqual(self.state()["session_id"], "")
+        aware = self.dir / "aware.jsonl"
+        aware.write_text(json.dumps({"type": "user", "message": {"content": "read .whiplash/PLAN.md"}}) + "\n")
+        self.assertEqual(self.stop("ok", session="y", transcript_path=str(aware))["decision"], "block")
+        self.assertEqual(self.state()["session_id"], "y")
+        self.assertEqual(self.stop("ok", session="x", transcript_path=str(unrelated)), {})
+
+    # ---- v0.2: compaction ---------------------------------------------------------
+    def session_start(self, source, session="s1"):
+        payload = {"session_id": session, "cwd": str(self.dir), "hook_event_name": "SessionStart", "source": source}
+        r = run(["hook-session-start"], self.dir, json.dumps(payload))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout) if r.stdout.strip() else {}
+
+    def test_session_start_reinjects_after_compaction(self):
+        self.init("--verify", "make test")
+        self.write_plan("- [x] a\n- [ ] wire the api\n")
+        out = self.session_start("compact")
+        ctx = out["hookSpecificOutput"]["additionalContext"]
+        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
+        self.assertIn("wire the api", ctx)
+        self.assertIn("make test", ctx)
+        self.assertEqual(self.session_start("startup"), {})
+
+    def test_session_start_respects_owner_and_off(self):
+        run(["init", "g"], self.dir, agent_session="owner")
+        self.assertEqual(self.session_start("compact", session="other"), {})
+        self.assertIn("hookSpecificOutput", self.session_start("compact", session="owner"))
+        run(["off"], self.dir)
+        self.assertEqual(self.session_start("compact", session="owner"), {})
+
+    # ---- v0.2: smarter nudges -----------------------------------------------------
+    def test_announced_next_step_without_acting(self):
+        self.init()
+        self.write_plan("- [ ] a\n")
+        out = self.stop("Tests pass. Next, I'll wire up the API routes.")
+        self.assertIn("announced your next step", out["reason"])
+        out = self.stop("第一步完成了，接下来我会开始写接口。")
+        self.assertIn("announced your next step", out["reason"])
+
+    def test_chinese_permission_question(self):
+        self.init()
+        self.write_plan("- [ ] a\n")
+        self.assertIn("ended with a question", self.stop("页面已完成，需要我继续写测试吗")["reason"])
+
+    def test_reason_mentions_carrying_on_after_failures(self):
+        self.init()
+        self.assertIn("carry on with other items", self.stop("x")["reason"])
+
+    # ---- v0.2: anti-cheat ---------------------------------------------------------
+    def test_agent_cannot_switch_off(self):
+        run(["init", "g"], self.dir, agent_session="a")
+        r = run(["off"], self.dir, agent_session="a")
+        self.assertEqual(r.returncode, 1)
+        self.assertTrue(self.state()["active"])
+        self.assertEqual(run(["off"], self.dir).returncode, 0)  # the human can
+        self.assertFalse(self.state()["active"])
+
+    def test_agent_cannot_swap_verify_gate(self):
+        run(["init", "g", "--verify", "pytest"], self.dir, agent_session="a")
+        r = run(["init", "--verify", "true"], self.dir, agent_session="a")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.state()["verify"], "pytest")
+        r = run(["init", "--verify", "pytest -x", "--force"], self.dir, agent_session="a")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("verify changed", self.state()["tampering"][0])
+        # an agent may still set a gate when there was none
+        d2 = tempfile.TemporaryDirectory(); self.addCleanup(d2.cleanup)
+        run(["init", "g"], d2.name, agent_session="a")
+        self.assertEqual(run(["init", "--verify", "pytest"], d2.name, agent_session="a").returncode, 0)
+
+    def test_tampering_reported_to_human_at_done(self):
+        run(["init", "g", "--verify", "false"], self.dir, agent_session="a")
+        run(["init", "--verify", "true", "--force"], self.dir, agent_session="a")
+        self.write_plan("- [x] a\n")
+        out = self.stop("<whiplash>DONE</whiplash>", session="a")
+        self.assertIn("changed the gate", out["systemMessage"])
+
+    def test_deleted_tests_block_done_until_explained(self):
+        (self.dir / "tests").mkdir()
+        (self.dir / "tests" / "test_core.py").write_text("def test_x(): pass\n")
+        subprocess.run(["git", "add", "-A"], cwd=self.dir, check=True)
+        subprocess.run(["git", "commit", "-qm", "init"], cwd=self.dir, check=True)
+        self.init()
+        self.assertEqual(self.state()["baseline_tests"], ["tests/test_core.py"])
+        (self.dir / "tests" / "test_core.py").unlink()
+        self.write_plan("- [x] a\n")
+        out = self.stop("<whiplash>DONE</whiplash>")
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("tests/test_core.py", out["reason"])
+        (self.dir / ".whiplash" / "NOTES.md").write_text("Removed tests: tests/test_core.py (module deleted)\n")
+        self.assertNotIn("decision", self.stop("<whiplash>DONE</whiplash>"))
+
+    # ---- v0.2: budgets, notifications, loud failures ------------------------------
+    def test_time_budget(self):
+        self.init("--max-minutes", "0.0001")
+        self.write_plan("- [ ] a\n")
+        import time; time.sleep(0.05)
+        self.assertNotIn("decision", self.stop("x"))
+        self.assertIn("time budget", self.state()["last_reason"])
+
+    def test_notify_on_finish(self):
+        marker = self.dir / "notified.txt"
+        cmd = f'{sys.executable} -c "import os; open(r\'{marker}\', \'w\').write(os.environ[\'WHIPLASH_STATUS\'])"'
+        self.init("--notify", cmd)
+        self.stop("<whiplash>BLOCKED: need the production database URL</whiplash>")
+        import time
+        for _ in range(50):
+            if marker.exists():
+                break
+            time.sleep(0.1)
+        self.assertEqual(marker.read_text(), "blocked")
+
+    def test_corrupt_state_is_reported(self):
+        self.init()
+        (self.dir / ".whiplash" / "state.json").write_text("{not json")
+        out = self.stop("bye")
+        self.assertNotIn("decision", out)
+        self.assertIn("unreadable", out["systemMessage"])
 
 
 if __name__ == "__main__":

@@ -57,8 +57,16 @@ Rules:
   reproduce minimally, read the actual source and logs, add instrumentation, bisect,
   search docs, try a simpler design, or split the item. Record each failed approach in
   NOTES.md so you do not repeat it.
-- **Context running low?** Make sure PLAN.md and NOTES.md are current. A new session (or
-  `whiplash.py loop`) resumes from those files alone.
+- **One failure doesn't end the task.** If an item fails or is stuck, write what happened in
+  NOTES.md, then move on to items that don't depend on it. Come back later with fresh ideas.
+- **Say it, then do it in the same turn.** Never end a message with "Next I'll…". Make the
+  tool call instead.
+- **Keep the gate honest.** Don't delete or weaken tests to get green. If removing a test file
+  is genuinely right, list it in NOTES.md under "Removed tests" with the reason. Don't run
+  `whiplash.py off` or change an existing `--verify` command. Ask with BLOCKED instead.
+- **Context running low?** Make sure PLAN.md and NOTES.md are current. After compaction a
+  hook reminds you of the task, and a new session (or `whiplash.py loop`) resumes from those
+  files alone.
 
 ## 4. Ending the turn - only two legal exits
 
@@ -90,7 +98,7 @@ hook gives up and lets the session end, so spinning in place only wastes time.
 ```bash
 python3 scripts/whiplash.py status         # progress, nudge counters
 python3 scripts/whiplash.py done-check     # would DONE be accepted right now?
-python3 scripts/whiplash.py off | on       # disarm / re-arm the hook here
+python3 scripts/whiplash.py off | on       # human only: disarm / re-arm the hook here
 python3 scripts/whiplash.py loop --agent claude|codex --max-rounds 10 -- <agent args>
                                            # outer loop: fresh headless sessions until DONE/BLOCKED
 ```

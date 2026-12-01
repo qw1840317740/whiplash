@@ -82,7 +82,7 @@ agent 先写 `.whiplash/PLAN.md`，包括完成定义和小粒度清单，再按
 <td valign="top">
 
 ### 🙋 识别“需要我继续吗？”
-能识别中英文的请示式结尾，要求它自己做常规决定并记进 `NOTES.md`，然后继续干。
+能识别中英文的请示式结尾，以及“接下来我会……”这种只说不做就结束的情况。要求它自己做决定、记进 `NOTES.md`，然后马上动手。
 
 </td>
 <td valign="top">
@@ -102,7 +102,21 @@ agent 先写 `.whiplash/PLAN.md`，包括完成定义和小粒度清单，再按
 <td valign="top">
 
 ### 🪶 默认安全
-按项目开启，出任何错误都放行，催促次数有硬上限。整个工具就是一个只用标准库的 Python 文件，零依赖。
+按项目开启，并且**只绑定开启它的那个会话**，同一个仓库里的其他会话不会被劫持。出错时放行并告诉你原因。催促次数和运行时长都可以设上限。
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### 🛡 防作弊
+agent 不能自己关掉 whiplash，也不能偷换你的 `--verify` 验证命令。靠删测试文件来“变绿”时，DONE 会被驳回，直到它逐个说明删除理由。
+
+</td>
+<td valign="top">
+
+### 🧩 不怕上下文压缩
+自动压缩或恢复会话后，SessionStart hook 会重新注入目标、未完成项和规则，agent 不会丢失任务，也不会回头纠结已经解决的问题。
 
 </td>
 </tr>
@@ -252,9 +266,9 @@ plan:     7 checked, 3 open
 | `init "<目标>" [--verify CMD] [...]` | 在当前目录开启，生成 `PLAN.md` / `NOTES.md`，并把 `.whiplash/` 加入 `.git/info/exclude`。重复执行会保留已有计划 |
 | `status [--json]` | 查看进度、催促次数、停滞计数和未完成项 |
 | `done-check` | 现在说 DONE 会不会被接受（退出码 0 / 1） |
-| `on` / `off` | BLOCKED 或放弃后重新开启 / 关闭（关闭后 hook 不做任何事） |
+| `on` / `off` | BLOCKED 或放弃后重新开启 / 关闭。agent 自己不能执行 `off`，会被要求改用 DONE 或 BLOCKED |
 | `loop --agent claude\|codex [--max-rounds N] -- <agent 参数>` | 外层循环：不断开新的 headless 会话，直到 DONE / BLOCKED |
-| `hook-stop` | Stop hook 入口（从 stdin 读取 hook JSON） |
+| `hook-stop` / `hook-session-start` | 两个 hook 的入口（从 stdin 读取 hook JSON） |
 
 </details>
 
@@ -285,7 +299,11 @@ python3 skills/whiplash/scripts/whiplash.py loop --agent codex --max-rounds 20 -
 | `--max-nudges N` | `60` | 每个任务最多驳回多少次停止 |
 | `--stall-limit N` | `3` | 连续多少次无进展后要求换思路 |
 | `--stall-giveup N` | `12` | 连续多少次无进展后放它停下 |
+| `--max-minutes M` | `0`（不限） | 运行时长上限，超时后允许停止 |
+| `--notify CMD` | 无 | 任务结束时执行的命令，可读取环境变量 `WHIPLASH_STATUS`、`WHIPLASH_GOAL`、`WHIPLASH_REASON`、`WHIPLASH_ROOT` |
 | `--no-blocked` | 关 | 永不接受 `BLOCKED`（完全无人值守时使用） |
+| `--session ID` | 取自 agent 环境 | 绑定到指定会话。默认是执行 `init` 的 agent 会话，或第一个真正处理这个任务的会话 |
+| `--force` | 关 | 允许 agent 修改已有的 `--verify` 验证命令，修改会报告给你 |
 
 <details>
 <summary><b>whiplash 在项目里生成的文件</b></summary>
@@ -304,15 +322,23 @@ python3 skills/whiplash/scripts/whiplash.py loop --agent codex --max-rounds 20 -
 
 ## 🆚 对比
 
-| | whiplash | [Ralph Loop](https://claude.com/plugins/ralph-loop) | `/loop` | 自己写 Stop hook |
+Claude Code 和 Codex 现在都内置了 **`/goal`** 命令，Ralph Loop 插件出现得更早。它们和 whiplash 有重叠，其中一些也可以一起用。
+
+| | whiplash | Claude Code [`/goal`](https://code.claude.com/docs/en/goal) | [Ralph Loop](https://claude.com/plugins/ralph-loop) | 自己写 Stop hook |
 |---|:---:|:---:|:---:|:---:|
-| 拦截过早停止 | ✅ | ✅ | ➖ | ✅ |
-| 检查真实进度（清单 + 验证） | ✅ | ❌ 只看完成词 | ❌ | 🛠 |
-| 告诉 agent *还剩什么* | ✅ | ❌ 重复同一个 prompt | ❌ | 🛠 |
-| 检测原地打转 / 无进展 | ✅ | ❌ | ❌ | 🛠 |
-| 有正当的“问人”出口 | ✅ | ❌ | ➖ | 🛠 |
-| 跨会话续跑 | ✅ | ➖ | ✅ | 🛠 |
-| Claude Code + Codex | ✅ | 仅 Claude Code | 仅 Claude Code | 🛠 |
+| 拦截过早停止 | ✅ | ✅ | ✅ | ✅ |
+| 由谁判定“完成” | 你的 `--verify` 命令 + 清单 | 一个小模型阅读对话记录 | 一个完成暗号 | 你自己 |
+| 亲自运行验证命令 | ✅ | ❌ 只看 agent 输出了什么 | ❌ | 🛠 |
+| 告诉 agent *还剩什么* | ✅ 未完成项 | ✅ 评估器给出的理由 | ❌ 重复同一个 prompt | 🛠 |
+| 检测原地打转 | ✅ 文件和计划都没变化 | ➖ 连续几轮没有调用工具 | ❌ | 🛠 |
+| 有正当的“问人”出口 | ✅ BLOCKED | ✅ 暂停 | ❌ | 🛠 |
+| 防止删测试、改验证命令 | ✅ | ❌ | ❌ | 🛠 |
+| 不干扰同仓库的其他会话 | ✅ | ✅ | ❌（[#15047](https://github.com/anthropics/claude-code/issues/15047)） | 🛠 |
+| 跨过上下文压缩 / 新会话 | ✅ 计划文件 + 重新注入 + `loop` | ➖ 恢复会话时还原 | ➖（[#125](https://github.com/anthropics/claude-plugins-official/issues/125)） | 🛠 |
+| 每轮额外的模型开销 | 无 | 评估器的 token | 无 | 无 |
+| 同时支持 Claude Code **和** Codex | ✅ | 仅 Claude Code | 仅 Claude Code | 🛠 |
+
+**怎么选：** 单个会话、终点很明确的小任务，`/goal` 最轻便。任务要跨几个小时或多个会话、必须真正跑一遍命令才能证明完成、或者你会在 Claude Code 和 Codex 之间切换时，用 whiplash。两者也可以同时开：`/goal` 和 whiplash 的 Stop hook 都在每轮结束时触发。
 
 <a id="faq"></a>
 
@@ -327,13 +353,13 @@ python3 skills/whiplash/scripts/whiplash.py loop --agent codex --max-rounds 20 -
 <details>
 <summary><b>会不会影响我平时的普通会话？</b></summary>
 
-不会。只有项目（或其上级目录）里存在 `.whiplash/state.json` 且处于开启状态时 hook 才起作用。验证通过的 DONE 之后它会自动关闭，内部出任何错误也都会放行。
+不会。只有项目（或其上级目录）里存在 `.whiplash/state.json`、处于开启状态、并且属于当前会话时，hook 才起作用。验证通过的 DONE 之后它会自动关闭。内部出任何错误都会放行，并给你一条提示。
 </details>
 
 <details>
 <summary><b>agent 直接输出 DONE 就能逃掉吗？</b></summary>
 
-只有清单全部勾完、**并且** `--verify` 命令通过才行，这个命令由 hook 亲自执行。所以请把 `--verify` 设成真正能证明完成的命令。
+必须同时满足：清单全部勾完，`--verify` 命令通过（由 hook 亲自执行），并且开始时就存在的测试文件没有在 `NOTES.md` 未说明的情况下消失。agent 也不能执行 `whiplash.py off`，或悄悄换掉验证命令。所以请把 `--verify` 设成真正能证明完成的命令。
 </details>
 
 <details>
@@ -343,9 +369,21 @@ python3 skills/whiplash/scripts/whiplash.py loop --agent codex --max-rounds 20 -
 </details>
 
 <details>
+<summary><b>和 <code>/goal</code> 有什么区别？</b></summary>
+
+Claude Code 的 `/goal` 在每轮结束后让一个小模型阅读对话记录，判断条件是否满足。它不会执行命令，所以可能被“看起来完成了”的输出骗过。Codex 的 `/goal` 保存一个持久目标并带 token 预算，由 Codex 自己判断有把握完成时停止。whiplash 会亲自运行你的验证命令，把计划保存在不依赖任何会话、也不依赖某个 agent 的文件里，还会拦住常见的偷懒手段（删测试、换验证命令）。它们可以一起用。
+</details>
+
+<details>
+<summary><b>同一个仓库开了两个会话，whiplash 会抓错吗？</b></summary>
+
+不会。任务属于开启它的那个会话：agent 执行 `init` 时会记录它的会话 ID（`CLAUDE_CODE_SESSION_ID` / `CODEX_THREAD_ID`）。如果是你自己在终端里开启的，则由第一个对话记录里真正提到 whiplash 的会话认领。其他会话一律不受影响。
+</details>
+
+<details>
 <summary><b>支持 Windows 吗？</b></summary>
 
-脚本本身跨平台。hook 命令调用的是 `python3`，如果你的环境里只有 `python`，请修改 `hooks/hooks.json`（Codex 还支持 `commandWindows` 字段）。
+脚本本身跨平台。hook 命令会先尝试 `python3`，找不到再用 `python`，Codex 还单独配了 `commandWindows`。目前还没在真实的 Windows 机器上测过，欢迎反馈。
 </details>
 
 ## 🧪 开发

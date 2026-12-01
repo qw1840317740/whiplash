@@ -82,7 +82,7 @@ Fingerprints the git worktree and plan. Three stops with no progress trigger a "
 <td valign="top">
 
 ### 🙋 Catches "shall I continue?"
-Detects permission-seeking endings (in English and Chinese) and tells the agent to make routine decisions itself and record them in `NOTES.md`.
+Catches permission-seeking endings and "Next, I'll…" announcements that end the turn without acting, in English and Chinese. The agent is told to decide, note it in `NOTES.md`, and act.
 
 </td>
 <td valign="top">
@@ -102,7 +102,21 @@ One `hooks/hooks.json` and one script. Codex's hook engine speaks the same proto
 <td valign="top">
 
 ### 🪶 Safe by default
-Opt-in per project, fails open on any error, hard caps on nudges. A single stdlib-only Python file with no dependencies.
+Opt-in per project and **bound to the session that armed it**, so other sessions in the same repo are never hijacked. Errors let the stop through and tell you why. Caps on nudges and wall-clock time.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### 🛡 Tamper-resistant
+The agent can't switch whiplash off or swap your `--verify` gate on its own. Deleting test files to get green blocks DONE until each removal is explained.
+
+</td>
+<td valign="top">
+
+### 🧩 Compaction-proof
+After auto-compaction or a resume, a SessionStart hook re-injects the goal, open items and rules, so the agent doesn't lose track or go back to questions it already settled.
 
 </td>
 </tr>
@@ -252,9 +266,9 @@ plan:     7 checked, 3 open
 | `init "<goal>" [--verify CMD] [...]` | Arm whiplash in the current dir, create `PLAN.md` / `NOTES.md`, add `.whiplash/` to `.git/info/exclude`. Re-running keeps the plan. |
 | `status [--json]` | Progress, nudge and stall counters, open items |
 | `done-check` | Would `DONE` be accepted right now? (exit 0 / 1) |
-| `on` / `off` | Re-arm after BLOCKED or give-up / disarm (the hook becomes a no-op) |
+| `on` / `off` | Re-arm after BLOCKED or give-up / disarm. An agent can't run `off` (it gets told to use DONE or BLOCKED) |
 | `loop --agent claude\|codex [--max-rounds N] -- <agent args>` | Outer loop: fresh headless sessions until DONE / BLOCKED |
-| `hook-stop` | The Stop hook entry point (reads hook JSON on stdin) |
+| `hook-stop` / `hook-session-start` | Hook entry points (read hook JSON on stdin) |
 
 </details>
 
@@ -285,7 +299,11 @@ Set these with `init` flags. They are stored in `.whiplash/state.json`.
 | `--max-nudges N` | `60` | Hard cap on blocked stops per task |
 | `--stall-limit N` | `3` | No-progress stops before the "change approach" push |
 | `--stall-giveup N` | `12` | No-progress stops before letting the agent stop |
+| `--max-minutes M` | `0` (off) | Wall-clock budget, after which the agent may stop |
+| `--notify CMD` | *none* | Run when the task ends; gets `WHIPLASH_STATUS`, `WHIPLASH_GOAL`, `WHIPLASH_REASON`, `WHIPLASH_ROOT` |
 | `--no-blocked` | off | Never accept `BLOCKED` (fully unattended runs) |
+| `--session ID` | from agent env | Bind to a specific session. Defaults to the agent running `init`, or the first session that works on the task |
+| `--force` | off | Let an agent change an existing `--verify` gate. The change is reported to you |
 
 <details>
 <summary><b>Files whiplash creates in your project</b></summary>
@@ -304,15 +322,23 @@ See [`examples/PLAN.example.md`](examples/PLAN.example.md) for a well-shaped pla
 
 ## 🆚 Compared with
 
-| | whiplash | [Ralph Loop](https://claude.com/plugins/ralph-loop) | `/loop` | DIY Stop hook |
+Both Claude Code and Codex now ship a built-in **`/goal`** command, and the Ralph Loop plugin has been around longer. They overlap with whiplash, and some of them combine well with it.
+
+| | whiplash | Claude Code [`/goal`](https://code.claude.com/docs/en/goal) | [Ralph Loop](https://claude.com/plugins/ralph-loop) | DIY Stop hook |
 |---|:---:|:---:|:---:|:---:|
-| Blocks premature stops | ✅ | ✅ | ➖ | ✅ |
-| Checks real progress (plan + verify) | ✅ | ❌ promise word only | ❌ | 🛠 |
-| Tells the agent *what's left* | ✅ | ❌ same prompt again | ❌ | 🛠 |
-| Detects spinning / no progress | ✅ | ❌ | ❌ | 🛠 |
-| Legit "ask the human" exit | ✅ | ❌ | ➖ | 🛠 |
-| Resumes across sessions | ✅ | ➖ | ✅ | 🛠 |
-| Claude Code + Codex | ✅ | Claude Code | Claude Code | 🛠 |
+| Blocks premature stops | ✅ | ✅ | ✅ | ✅ |
+| Who decides "done" | your `--verify` command + checklist | a small model reading the transcript | a promise word | you |
+| Runs the verification itself | ✅ | ❌ judges only what the agent printed | ❌ | 🛠 |
+| Tells the agent *what's left* | ✅ open items | ✅ evaluator's reason | ❌ same prompt again | 🛠 |
+| Detects spinning | ✅ no file/plan change | ➖ no tool use for several turns | ❌ | 🛠 |
+| Proper "ask the human" exit | ✅ BLOCKED | ✅ pause | ❌ | 🛠 |
+| Guards tests and the gate against tampering | ✅ | ❌ | ❌ | 🛠 |
+| Isolated from other sessions in the repo | ✅ | ✅ | ❌ ([#15047](https://github.com/anthropics/claude-code/issues/15047)) | 🛠 |
+| Survives compaction / new sessions | ✅ plan files + re-inject + `loop` | ➖ restored on resume | ➖ ([#125](https://github.com/anthropics/claude-plugins-official/issues/125)) | 🛠 |
+| Extra model cost per turn | none | evaluator tokens | none | none |
+| Works in Claude Code **and** Codex | ✅ | Claude Code only | Claude Code only | 🛠 |
+
+**When to use which:** for a quick, single-session job with an obvious end state, `/goal` is the lightest option. Use whiplash when the work spans hours or sessions, when "done" must be proven by running something, or when you switch between Claude Code and Codex. You can run both together: `/goal` and whiplash's Stop hook each fire at the end of a turn.
 
 <a id="faq"></a>
 
@@ -327,13 +353,13 @@ It makes the agent run as long as the task needs, which is the point. The caps (
 <details>
 <summary><b>Will it trap my normal sessions?</b></summary>
 
-No. The hook does nothing unless `.whiplash/state.json` exists in the project (or a parent) and is `active`. It disarms itself after a verified DONE, and any internal error lets the stop through.
+No. The hooks do nothing unless `.whiplash/state.json` exists in the project (or a parent), is `active`, and belongs to the current session. They disarm after a verified DONE. Any internal error lets the stop through and shows you a message.
 </details>
 
 <details>
 <summary><b>Can the agent just print DONE to escape?</b></summary>
 
-Only if every PLAN item is checked **and** your `--verify` command passes. The hook runs the command itself. Set `--verify` to something that actually proves the work is done.
+Only if every PLAN item is checked **and** your `--verify` command passes (the hook runs it itself) **and** no test file that existed at the start has disappeared without an explanation in `NOTES.md`. The agent also can't run `whiplash.py off` or quietly replace the gate. Set `--verify` to something that actually proves the work is done.
 </details>
 
 <details>
@@ -343,9 +369,21 @@ It ends with `<whiplash>BLOCKED: <one-line question></whiplash>` and the stop is
 </details>
 
 <details>
+<summary><b>How is this different from <code>/goal</code>?</b></summary>
+
+Claude Code's `/goal` asks a small model to read the transcript after each turn and judge whether your condition is met. It doesn't run commands, so it can be convinced by output that only *looks* finished. Codex's `/goal` keeps a persistent objective with a token budget and stops when Codex itself is confident it's done. whiplash runs your verification command, keeps the plan in files that outlive any session and either agent, and blocks the common shortcuts (deleting tests, swapping the gate). They work fine together.
+</details>
+
+<details>
+<summary><b>I have two sessions open in the same repo. Will whiplash grab the wrong one?</b></summary>
+
+No. A task belongs to the session that armed it: the agent's session id is recorded when it runs `init` (`CLAUDE_CODE_SESSION_ID` / `CODEX_THREAD_ID`). If you armed it yourself from a terminal, the first session whose transcript actually mentions whiplash claims it. Every other session is left alone.
+</details>
+
+<details>
 <summary><b>Windows?</b></summary>
 
-The script is cross-platform. The hook command calls `python3`. If you only have `python`, edit `hooks/hooks.json` (Codex also accepts a `commandWindows` field).
+The script is cross-platform. The hook command tries `python3` and falls back to `python`, and Codex gets a separate `commandWindows` entry. Windows hasn't been tested on real hardware yet. Reports are welcome.
 </details>
 
 ## 🧪 Development

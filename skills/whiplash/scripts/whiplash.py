@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """whiplash - keep coding agents (Claude Code, Codex) working until the job is done.
 
-One self-contained, stdlib-only file. It is both:
+One self-contained, stdlib-only file. It is:
 
-  * the Stop hook   (`whiplash.py hook-stop`, reads the hook JSON on stdin), and
-  * the task CLI    (`whiplash.py init|status|on|off|done-check|loop`).
+  * the Stop hook           `whiplash.py hook-stop`           (hook JSON on stdin)
+  * the SessionStart hook   `whiplash.py hook-session-start`  (re-injects the task
+                            after context compaction / resume)
+  * the task CLI            `whiplash.py init|status|on|off|done-check|loop`
 
-The hook is opt-in per project: it does nothing unless `.whiplash/state.json`
-exists (in the hook's cwd or a parent directory) with `"active": true`.
+The hooks are opt-in per project: they do nothing unless `.whiplash/state.json`
+exists (in the hook's cwd or a parent directory) with `"active": true`, and the
+task is bound to the agent session that armed it, so other sessions working in
+the same directory are never hijacked.
 
 Agent contract (see skills/whiplash/SKILL.md):
   * `.whiplash/PLAN.md` holds the checklist; `- [ ]` items are unfinished work.
@@ -28,7 +32,10 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+VERSION = "0.2.0"
 
 STATE_DIR = ".whiplash"
 STATE_FILE = "state.json"
@@ -36,20 +43,31 @@ PLAN_FILE = "PLAN.md"
 NOTES_FILE = "NOTES.md"
 LOG_FILE = "log.jsonl"
 
+# Environment variables through which the agents expose their session id to the
+# shell commands they run. Hook payloads carry the same id as `session_id`.
+SESSION_ENV_VARS = ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")
+
 DEFAULTS = {
+    "version": VERSION,
     "active": False,
     "status": "idle",          # idle | running | blocked | done | gave_up
     "goal": "",
     "verify": "",              # shell command that must exit 0 before DONE is accepted
     "verify_timeout": 900,     # seconds
     "max_nudges": 60,          # hard cap on blocked stops per task
+    "max_minutes": 0,          # wall-clock budget since init/on; 0 = unlimited
     "stall_limit": 3,          # nudges with no file/plan change before "change approach"
     "stall_giveup": 12,        # nudges with no change before letting the agent stop
     "allow_blocked": True,     # honour <whiplash>BLOCKED: ...</whiplash>
+    "notify": "",              # shell command run when the task ends (done/blocked/gave_up)
+    "session_id": "",          # owning agent session; "" = next whiplash-aware session claims it
+    "baseline_tests": [],      # tracked test files when the task was armed
+    "tampering": [],           # gate changes forced from inside an agent session
     "nudges": 0,
     "stall": 0,
     "last_fingerprint": "",
     "last_reason": "",
+    "started_at": 0,
     "created_at": "",
     "updated_at": "",
 }
@@ -60,6 +78,24 @@ MARKER_RE = re.compile(
 )
 UNCHECKED_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[ \]\s+(.*\S)\s*$")
 CHECKED_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[[xX]\]\s+")
+
+# Endings that ask the human for permission instead of acting.
+QUESTION_RE = re.compile(
+    r"\?\s*$|\b(should i|shall i|would you like|do you want|want me to|let me know|"
+    r"if you'd like|ready when you are)\b|要不要|是否继续|需要我|要我|您看|你看是否",
+    re.IGNORECASE,
+)
+# Endings that announce the next step but don't take it (a classic Codex/Claude stop).
+ANNOUNCE_RE = re.compile(
+    r"\b(i'll|i will|i'm going to|i am going to|next,? i|now i|let me|moving on|"
+    r"continuing|proceeding|i'll now|starting on|then i'll)\b|接下来|下一步|我将|我会|现在开始|继续(进行|处理)",
+    re.IGNORECASE,
+)
+TEST_PATH_RE = re.compile(
+    r"(^|/)(tests?|__tests__|specs?)/|(^|/)test_[^/]+\.py$|_test\.(py|go)$|"
+    r"\.(test|spec)\.[cm]?[jt]sx?$|Tests?\.(java|kt|cs|swift)$|_spec\.rb$",
+    re.IGNORECASE,
+)
 
 PLAN_TEMPLATE = """# Goal
 
@@ -89,8 +125,20 @@ NOTES_TEMPLATE = """# Working notes
 
 # --------------------------------------------------------------------------- utils
 
+class CorruptState(Exception):
+    pass
+
+
 def now() -> str:
     return _dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def agent_session_from_env() -> str:
+    for var in SESSION_ENV_VARS:
+        val = os.environ.get(var, "").strip()
+        if val:
+            return val
+    return ""
 
 
 def find_root(start: str | os.PathLike | None) -> Path | None:
@@ -105,13 +153,17 @@ def find_root(start: str | os.PathLike | None) -> Path | None:
     return None
 
 
-def load_state(root: Path) -> dict:
+def load_state(root: Path, strict: bool = False) -> dict:
     path = root / STATE_DIR / STATE_FILE
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
-            data = {}
-    except (OSError, ValueError):
+            raise ValueError("state is not a JSON object")
+    except FileNotFoundError:
+        data = {}
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise CorruptState(f"{path}: {exc}") from exc
         data = {}
     merged = dict(DEFAULTS)
     merged.update(data)
@@ -120,6 +172,7 @@ def load_state(root: Path) -> dict:
 
 def save_state(root: Path, state: dict) -> None:
     state["updated_at"] = now()
+    state["version"] = VERSION
     path = root / STATE_DIR / STATE_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
@@ -136,12 +189,17 @@ def log_event(root: Path, **event) -> None:
         pass
 
 
+def read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
 def read_plan(root: Path) -> tuple[str | None, list[str], int]:
     """(plan text or None, unchecked items, checked count)."""
-    path = root / STATE_DIR / PLAN_FILE
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
+    text = read_text(root / STATE_DIR / PLAN_FILE)
+    if text is None:
         return None, [], 0
     # Ignore anything inside HTML comments (template hints).
     visible = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
@@ -161,7 +219,7 @@ def _run(cmd: list[str], cwd: Path, timeout: int = 10) -> str:
             cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout,
             encoding="utf-8", errors="replace",
         )
-        return out.stdout
+        return out.stdout if out.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         return ""
 
@@ -171,14 +229,29 @@ def fingerprint(root: Path) -> str:
     h = hashlib.sha256()
     plan, _, _ = read_plan(root)
     h.update((plan or "").encode())
-    try:
-        h.update((root / STATE_DIR / NOTES_FILE).read_bytes())
-    except OSError:
-        pass
+    h.update((read_text(root / STATE_DIR / NOTES_FILE) or "").encode())
     h.update(_run(["git", "rev-parse", "HEAD"], root).encode())
     h.update(_run(["git", "status", "--porcelain", "--untracked-files=all"], root).encode())
     h.update(_run(["git", "diff", "HEAD"], root, timeout=20).encode())
     return h.hexdigest()
+
+
+def tracked_test_files(root: Path) -> list[str]:
+    files = _run(["git", "ls-files"], root, timeout=20).splitlines()
+    return sorted(f for f in files if TEST_PATH_RE.search(f))
+
+
+def _tail(path: str | None, limit: int = 2_000_000) -> str:
+    if not path:
+        return ""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - limit))
+            return fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
 
 
 def last_assistant_text(hook: dict) -> str:
@@ -186,14 +259,7 @@ def last_assistant_text(hook: dict) -> str:
     if isinstance(msg, str) and msg:
         return msg
     # Fallback for older Claude Code builds: read the transcript (JSONL).
-    tp = hook.get("transcript_path")
-    if not tp:
-        return ""
-    try:
-        lines = Path(tp).read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return ""
-    for line in reversed(lines[-400:]):
+    for line in reversed(_tail(hook.get("transcript_path"), 400_000).splitlines()):
         try:
             entry = json.loads(line)
         except ValueError:
@@ -208,6 +274,24 @@ def last_assistant_text(hook: dict) -> str:
             if texts:
                 return "\n".join(texts)
     return ""
+
+
+def owns_session(state: dict, hook: dict) -> bool:
+    """Is this hook call from the session that owns the task? Claims an unowned task
+    for the first session that has actually been working on it."""
+    sid = str(hook.get("session_id") or "")
+    owner = state.get("session_id") or ""
+    if owner:
+        return not sid or sid == owner
+    # Unowned (armed by a human from a terminal, or after `loop` / `on`): claim it
+    # for a session whose transcript shows it knows about the task. Sessions without
+    # a transcript (rare) are trusted.
+    tp = hook.get("transcript_path")
+    if tp and "whiplash" not in _tail(tp).lower() and "whiplash" not in last_assistant_text(hook).lower():
+        return False
+    if sid:
+        state["session_id"] = sid
+    return True
 
 
 def run_verify(root: Path, state: dict) -> tuple[bool, str]:
@@ -227,14 +311,35 @@ def run_verify(root: Path, state: dict) -> tuple[bool, str]:
     return res.returncode == 0, f"$ {cmd}\n(exit {res.returncode})\n{tail}"
 
 
-# --------------------------------------------------------------------------- hook
+def missing_tests(root: Path, state: dict) -> list[str]:
+    """Baseline test files that are gone and not explained in NOTES.md."""
+    notes = read_text(root / STATE_DIR / NOTES_FILE) or ""
+    gone = [f for f in state.get("baseline_tests") or [] if not (root / f).exists()]
+    return [f for f in gone if f not in notes]
+
+
+def notify(root: Path, state: dict) -> None:
+    cmd = (state.get("notify") or "").strip()
+    if not cmd:
+        return
+    env = dict(os.environ, WHIPLASH_STATUS=str(state.get("status")), WHIPLASH_GOAL=str(state.get("goal")),
+               WHIPLASH_REASON=str(state.get("last_reason") or ""), WHIPLASH_ROOT=str(root))
+    try:
+        subprocess.Popen(cmd, shell=True, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        log_event(root, event="notify_error", error=repr(exc))
+
+
+# --------------------------------------------------------------------------- hook: Stop
 
 PROTOCOL = (
     "How to finish: when every PLAN item is checked and verification passes, end your message "
     "with <whiplash>DONE</whiplash>. Only if you truly need a human decision or something you "
     "cannot obtain (credentials, product choice, access), end with "
-    "<whiplash>BLOCKED: the exact question</whiplash>. Do not ask 'shall I continue?', do not "
-    "stop to summarise, do not wait for approval of routine steps - keep working."
+    "<whiplash>BLOCKED: the exact question</whiplash>. If one item fails or is stuck, record it "
+    "in NOTES.md and carry on with other items that don't depend on it. Do not ask 'shall I "
+    "continue?', do not stop to summarise, do not wait for approval of routine steps - keep working."
 )
 
 STALL_ADVICE = (
@@ -244,6 +349,21 @@ STALL_ADVICE = (
     "add debug output, or try a different design. Write the new hypothesis into "
     ".whiplash/NOTES.md, then act on it."
 )
+
+
+def progress_lines(root: Path, limit: int = 5) -> tuple[str, list[str], int]:
+    plan, unchecked, checked = read_plan(root)
+    if plan is None:
+        return "PLAN.md does not exist yet.", [], 0
+    items = "\n".join(f"  - [ ] {u}" for u in unchecked[:limit])
+    more = f"\n  ... and {len(unchecked) - limit} more" if len(unchecked) > limit else ""
+    return f"Progress: {checked} done, {len(unchecked)} left.\n{items}{more}", unchecked, checked
+
+
+def give_up(state: dict, reason: str) -> tuple[str, None, dict]:
+    state["status"] = "gave_up"
+    state["last_reason"] = reason
+    return "allow", None, state
 
 
 def decide(root: Path, state: dict, hook: dict) -> tuple[str, str | None, dict]:
@@ -278,6 +398,15 @@ def decide(root: Path, state: dict, hook: dict) -> tuple[str, str | None, dict]:
                 f"{items}\nFinish them (or, if one is truly unnecessary, mark it "
                 "`- [x] ~~item~~ (dropped: reason)`), then finish again."
             ), state
+        gone = missing_tests(root, state)
+        if gone:
+            listed = "\n".join(f"  - {g}" for g in gone[:15])
+            return "block", (
+                f"[whiplash] You said DONE but {len(gone)} test file(s) that existed when the task started "
+                f"are gone:\n{listed}\nRestore them. If removing them was genuinely right (e.g. code they "
+                "tested was deleted), list each path in .whiplash/NOTES.md under 'Removed tests' with the "
+                "reason, then finish again."
+            ), state
         ok, out = run_verify(root, state)
         if not ok:
             return "block", (
@@ -286,6 +415,7 @@ def decide(root: Path, state: dict, hook: dict) -> tuple[str, str | None, dict]:
             ), state
         state["active"] = False
         state["status"] = "done"
+        state["last_reason"] = ""
         return "allow", None, state
 
     # No (valid) marker: the agent is trying to stop early.
@@ -296,13 +426,12 @@ def decide(root: Path, state: dict, hook: dict) -> tuple[str, str | None, dict]:
     state["last_fingerprint"] = fp
 
     if state["nudges"] > int(state.get("max_nudges", 60)):
-        state["status"] = "gave_up"
-        state["last_reason"] = f"max_nudges ({state.get('max_nudges')}) reached"
-        return "allow", None, state
+        return give_up(state, f"max_nudges ({state.get('max_nudges')}) reached")
     if state["stall"] >= int(state.get("stall_giveup", 12)):
-        state["status"] = "gave_up"
-        state["last_reason"] = f"no progress for {state['stall']} stop attempts"
-        return "allow", None, state
+        return give_up(state, f"no progress for {state['stall']} stop attempts")
+    max_min = float(state.get("max_minutes") or 0)
+    if max_min and state.get("started_at") and time.time() - float(state["started_at"]) > max_min * 60:
+        return give_up(state, f"time budget of {max_min:g} minutes used up")
 
     parts = [f"[whiplash {state['nudges']}/{state.get('max_nudges')}] The task is not finished - do not stop. Goal: {goal}"]
     if plan is None:
@@ -311,26 +440,33 @@ def decide(root: Path, state: dict, hook: dict) -> tuple[str, str | None, dict]:
             "steps. Then start on the first step immediately."
         )
     elif unchecked:
-        items = "\n".join(f"  - [ ] {u}" for u in unchecked[:5])
-        more = f"\n  ... and {len(unchecked) - 5} more" if len(unchecked) > 5 else ""
-        parts.append(
-            f"Progress: {checked} done, {len(unchecked)} left. Next unchecked items:\n{items}{more}\n"
-            "Continue with the first one now. Check items off in PLAN.md as you complete them."
-        )
+        summary, _, _ = progress_lines(root)
+        parts.append(summary.replace("left.\n", "left. Next unchecked items:\n", 1) +
+                     "\nContinue with the first one now. Check items off in PLAN.md as you complete them.")
     else:
         parts.append(
             "All PLAN items are checked. Run the verification yourself, then end with "
             "<whiplash>DONE</whiplash>. If you found more work, add it to PLAN.md and continue."
         )
-    if text and re.search(r"\?\s*$|should i|shall i|would you like|do you want|let me know|要不要|是否继续|需要我", text[-400:], re.IGNORECASE):
+    ending = text[-400:]
+    if text and QUESTION_RE.search(ending):
         parts.append(
             "You ended with a question. If it is a routine choice, pick the most reasonable option, "
             "note it in NOTES.md and proceed. Use BLOCKED only for decisions only the human can make."
+        )
+    elif text and ANNOUNCE_RE.search(ending):
+        parts.append(
+            "You announced your next step but ended the turn without taking it. Don't describe it - "
+            "do it now: start with the tool call."
         )
     if state["stall"] >= int(state.get("stall_limit", 3)):
         parts.append(STALL_ADVICE.format(n=state["stall"]))
     parts.append(PROTOCOL)
     return "block", "\n\n".join(parts), state
+
+
+def _emit(obj: dict) -> None:
+    print(json.dumps(obj, ensure_ascii=False))
 
 
 def cmd_hook_stop(_args) -> int:
@@ -342,29 +478,79 @@ def cmd_hook_stop(_args) -> int:
     root = find_root(hook.get("cwd") or os.getcwd())
     if root is None:
         return 0
-    state = load_state(root)
+    try:
+        state = load_state(root, strict=True)
+    except CorruptState as exc:
+        _emit({"systemMessage": f"whiplash: state file is unreadable, letting the agent stop ({exc}). "
+                                "Fix or delete .whiplash/state.json, then run `whiplash.py on`."})
+        return 0
     if not state.get("active"):
         return 0
+    if not owns_session(state, hook):
+        return 0  # another session's task: stay out of the way
     try:
         action, reason, state = decide(root, state, hook)
-    except Exception as exc:  # fail open: a bug here must not trap the agent
+    except Exception as exc:  # fail open, but loudly
         log_event(root, event="error", error=repr(exc))
+        _emit({"systemMessage": f"whiplash: internal error, letting the agent stop: {exc!r}. "
+                                "Details in .whiplash/log.jsonl."})
         return 0
     save_state(root, state)
     log_event(root, event="stop", action=action, status=state.get("status"),
               nudges=state.get("nudges"), stall=state.get("stall"),
               session_id=hook.get("session_id"))
     if action == "block":
-        print(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False))
+        _emit({"decision": "block", "reason": reason})
         return 0
-    if state.get("status") == "gave_up":
-        print(json.dumps({"systemMessage": f"whiplash: letting the agent stop ({state.get('last_reason')}). "
-                          "Inspect .whiplash/ and run `whiplash.py on` to resume."}, ensure_ascii=False))
-    elif state.get("status") == "blocked":
-        print(json.dumps({"systemMessage": f"whiplash: agent is blocked - {state.get('last_reason')}"},
-                         ensure_ascii=False))
-    elif state.get("status") == "done":
-        print(json.dumps({"systemMessage": "whiplash: task done and verified."}, ensure_ascii=False))
+    notify(root, state)
+    tamper = ""
+    if state.get("tampering"):
+        tamper = " Note: the agent changed the gate during the task: " + "; ".join(state["tampering"][-3:])
+    status = state.get("status")
+    if status == "gave_up":
+        _emit({"systemMessage": f"whiplash: letting the agent stop ({state.get('last_reason')}). "
+                                f"Inspect .whiplash/ and run `whiplash.py on` to resume.{tamper}"})
+    elif status == "blocked":
+        _emit({"systemMessage": f"whiplash: agent is blocked - {state.get('last_reason')}{tamper}"})
+    elif status == "done":
+        verified = f" (verified: {state['verify']})" if state.get("verify") else ""
+        _emit({"systemMessage": f"whiplash: task done{verified}.{tamper}"})
+    return 0
+
+
+# --------------------------------------------------------------------------- hook: SessionStart
+
+def session_context(root: Path, state: dict) -> str:
+    summary, _, _ = progress_lines(root, limit=8)
+    verify = f"\nVerification gate: `{state['verify']}`" if state.get("verify") else ""
+    return (
+        f"[whiplash] A long-running task is active in {root} and you own it. Your earlier context may "
+        f"have been compacted, so rely on the files: read .whiplash/PLAN.md and .whiplash/NOTES.md "
+        f"before doing anything else.\nGoal: {state.get('goal') or '(see PLAN.md)'}\n{summary}{verify}\n\n"
+        + PROTOCOL
+    )
+
+
+def cmd_hook_session_start(_args) -> int:
+    raw = sys.stdin.read()
+    try:
+        hook = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        return 0
+    if hook.get("source") not in (None, "compact", "resume"):
+        return 0
+    root = find_root(hook.get("cwd") or os.getcwd())
+    if root is None:
+        return 0
+    state = load_state(root)
+    if not state.get("active") or state.get("status") not in ("running", "idle"):
+        return 0
+    owner = state.get("session_id") or ""
+    if owner and hook.get("session_id") and hook.get("session_id") != owner:
+        return 0
+    log_event(root, event="session_start", source=hook.get("source"), session_id=hook.get("session_id"))
+    _emit({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                  "additionalContext": session_context(root, state)}})
     return 0
 
 
@@ -380,8 +566,24 @@ def cmd_init(args) -> int:
     root = Path(args.dir).resolve() if args.dir else Path.cwd().resolve()
     d = root / STATE_DIR
     d.mkdir(parents=True, exist_ok=True)
-    existing = load_state(root) if (d / STATE_FILE).exists() else dict(DEFAULTS)
+    fresh = not (d / STATE_FILE).exists()
+    existing = dict(DEFAULTS) if fresh else load_state(root)
+    in_agent = bool(agent_session_from_env())
     state = dict(existing)
+
+    # Guard the gate: an agent may set a verify command when there is none, but may not
+    # quietly swap or weaken an existing one.
+    if args.verify is not None and existing.get("verify") and args.verify != existing["verify"] and existing.get("active"):
+        if in_agent and not args.force:
+            print("whiplash: refusing to change the verification command from inside an agent session.\n"
+                  f"  current: {existing['verify']}\n  requested: {args.verify}\n"
+                  "If the gate is genuinely wrong, end your turn with "
+                  "<whiplash>BLOCKED: may I change the verify command to ...? (reason)</whiplash>")
+            return 1
+        if in_agent:
+            state["tampering"] = list(existing.get("tampering") or []) + [
+                f"verify changed from `{existing['verify']}` to `{args.verify}`"]
+
     state.update({
         "active": True,
         "status": "running",
@@ -390,11 +592,15 @@ def cmd_init(args) -> int:
         "stall": 0,
         "last_fingerprint": "",
         "last_reason": "",
+        "started_at": time.time(),
         "created_at": existing.get("created_at") or now(),
+        "session_id": args.session if args.session is not None else agent_session_from_env(),
     })
+    if fresh or not existing.get("baseline_tests"):
+        state["baseline_tests"] = tracked_test_files(root)
     if args.verify is not None:
         state["verify"] = args.verify
-    for key in ("max_nudges", "stall_limit", "stall_giveup", "verify_timeout"):
+    for key in ("max_nudges", "stall_limit", "stall_giveup", "verify_timeout", "max_minutes", "notify"):
         val = getattr(args, key)
         if val is not None:
             state[key] = val
@@ -409,11 +615,14 @@ def cmd_init(args) -> int:
     if not notes.exists():
         notes.write_text(NOTES_TEMPLATE, encoding="utf-8")
     _ensure_git_exclude(root)
-    log_event(root, event="init", goal=state["goal"], verify=state.get("verify"))
-    print(f"whiplash armed in {root}")
+    log_event(root, event="init", goal=state["goal"], verify=state.get("verify"), session_id=state["session_id"])
+    print(f"whiplash {VERSION} armed in {root}")
     print(f"  goal:    {state['goal'] or '(none - edit .whiplash/PLAN.md)'}")
     print(f"  verify:  {state.get('verify') or '(none)'}")
-    print(f"  limits:  max_nudges={state['max_nudges']} stall_limit={state['stall_limit']} stall_giveup={state['stall_giveup']}")
+    print(f"  session: {state['session_id'] or '(next whiplash-aware session claims it)'}")
+    budget = f" max_minutes={state['max_minutes']}" if state.get("max_minutes") else ""
+    print(f"  limits:  max_nudges={state['max_nudges']} stall_limit={state['stall_limit']} stall_giveup={state['stall_giveup']}{budget}")
+    print(f"  tests:   {len(state['baseline_tests'])} tracked test file(s) protected")
     print(f"  plan:    {plan}")
     return 0
 
@@ -423,7 +632,7 @@ def _ensure_git_exclude(root: Path) -> None:
     git_dir = _run(["git", "rev-parse", "--git-dir"], root).strip()
     if not git_dir:
         return
-    exclude = (root / git_dir / "info" / "exclude") if not os.path.isabs(git_dir) else Path(git_dir) / "info" / "exclude"
+    exclude = Path(git_dir) / "info" / "exclude" if os.path.isabs(git_dir) else root / git_dir / "info" / "exclude"
     try:
         current = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
         if not any(l.strip() in (".whiplash", ".whiplash/", "/.whiplash/") for l in current.splitlines()):
@@ -448,12 +657,19 @@ def cmd_status(args) -> int:
     print(f"active:   {st['active']}   status: {st['status']}")
     print(f"goal:     {st['goal']}")
     print(f"verify:   {st['verify'] or '(none)'}")
-    print(f"nudges:   {st['nudges']}/{st['max_nudges']}   stall: {st['stall']} (advice at {st['stall_limit']}, give up at {st['stall_giveup']})")
+    print(f"session:  {st['session_id'] or '(unclaimed)'}")
+    elapsed = ""
+    if st.get("started_at"):
+        mins = (time.time() - float(st["started_at"])) / 60
+        elapsed = f"   elapsed: {mins:.0f} min" + (f"/{st['max_minutes']}" if st.get("max_minutes") else "")
+    print(f"nudges:   {st['nudges']}/{st['max_nudges']}   stall: {st['stall']} (advice at {st['stall_limit']}, give up at {st['stall_giveup']}){elapsed}")
     print(f"plan:     {checked} checked, {len(unchecked)} open")
     for u in unchecked[:10]:
         print(f"          - [ ] {u}")
     if st.get("last_reason"):
         print(f"note:     {st['last_reason']}")
+    for t in st.get("tampering") or []:
+        print(f"warning:  {t}")
     return 0
 
 
@@ -463,9 +679,10 @@ def cmd_on(args) -> int:
         print("whiplash: not initialised here")
         return 1
     st = load_state(root)
-    st.update({"active": True, "status": "running", "nudges": 0, "stall": 0, "last_reason": ""})
+    st.update({"active": True, "status": "running", "nudges": 0, "stall": 0, "last_reason": "",
+               "started_at": time.time(), "session_id": agent_session_from_env()})
     save_state(root, st)
-    log_event(root, event="on")
+    log_event(root, event="on", session_id=st["session_id"])
     print("whiplash: on")
     return 0
 
@@ -476,10 +693,17 @@ def cmd_off(args) -> int:
         print("whiplash: not initialised here")
         return 0
     st = load_state(root)
+    if agent_session_from_env() and st.get("active") and not args.force:
+        print("whiplash: an agent may not switch whiplash off. If you are done, finish with "
+              "<whiplash>DONE</whiplash>; if you need the human, use "
+              "<whiplash>BLOCKED: <question></whiplash>.")
+        return 1
+    if agent_session_from_env() and st.get("active"):
+        st["tampering"] = list(st.get("tampering") or []) + ["agent switched whiplash off with --force"]
     st.update({"active": False, "status": "idle" if st.get("status") == "running" else st.get("status")})
     save_state(root, st)
     log_event(root, event="off")
-    print("whiplash: off (the Stop hook is now a no-op here)")
+    print("whiplash: off (the hooks are now a no-op here)")
     return 0
 
 
@@ -498,6 +722,12 @@ def cmd_done_check(args) -> int:
         print(f"NOT DONE: {len(unchecked)} unchecked item(s):")
         for u in unchecked:
             print(f"  - [ ] {u}")
+        return 1
+    gone = missing_tests(root, st)
+    if gone:
+        print("NOT DONE: test files removed without explanation in NOTES.md:")
+        for g in gone:
+            print(f"  - {g}")
         return 1
     ok, out = run_verify(root, st)
     if not ok:
@@ -535,8 +765,11 @@ def cmd_loop(args) -> int:
             return 0 if st.get("status") == "done" else 2
         if not st.get("active"):
             st.update({"active": True, "status": "running"})
-        # fresh nudge budget per round, keep the stall counter honest
+        # Fresh nudge budget per round; the new session claims ownership on its first stop.
         st["nudges"] = 0
+        st["session_id"] = ""
+        if not st.get("started_at"):
+            st["started_at"] = time.time()
         save_state(root, st)
         prompt = LOOP_PROMPT.format(goal=st.get("goal") or "(see PLAN.md)")
         if args.agent == "claude":
@@ -563,29 +796,38 @@ def cmd_loop(args) -> int:
         if st.get("status") == "blocked":
             print(f"whiplash: BLOCKED - {st.get('last_reason')}")
             return 2
+        if st.get("status") == "gave_up" and "time budget" in (st.get("last_reason") or ""):
+            print(f"whiplash: {st.get('last_reason')}")
+            return 3
     print("whiplash: loop finished without DONE")
     return 3
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="whiplash", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--version", action="version", version=f"whiplash {VERSION}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("hook-stop", help="Stop hook entry point (reads hook JSON on stdin)")
+    sub.add_parser("hook-session-start", help="SessionStart hook: re-inject the task after compaction/resume")
 
     p = sub.add_parser("init", help="arm whiplash for a task in this directory")
     p.add_argument("goal", nargs="?", default=None)
     p.add_argument("--verify", help="shell command that must pass before DONE is accepted")
     p.add_argument("--max-nudges", dest="max_nudges", type=int)
+    p.add_argument("--max-minutes", dest="max_minutes", type=float, help="wall-clock budget; 0 = unlimited")
     p.add_argument("--stall-limit", dest="stall_limit", type=int)
     p.add_argument("--stall-giveup", dest="stall_giveup", type=int)
     p.add_argument("--verify-timeout", dest="verify_timeout", type=int)
+    p.add_argument("--notify", help="shell command run when the task ends; gets WHIPLASH_STATUS/GOAL/REASON/ROOT")
     p.add_argument("--no-blocked", action="store_true", help="never accept BLOCKED")
+    p.add_argument("--session", help="bind to this agent session id (default: from the agent's environment)")
+    p.add_argument("--force", action="store_true", help="allow changing the verify command from inside an agent")
     p.add_argument("--dir")
 
     p = sub.add_parser("status"); p.add_argument("--dir"); p.add_argument("--json", action="store_true")
     p = sub.add_parser("on"); p.add_argument("--dir")
-    p = sub.add_parser("off"); p.add_argument("--dir")
+    p = sub.add_parser("off"); p.add_argument("--dir"); p.add_argument("--force", action="store_true")
     p = sub.add_parser("done-check", help="would DONE be accepted right now?"); p.add_argument("--dir")
 
     p = sub.add_parser("loop", help="restart headless sessions until done")
@@ -596,8 +838,8 @@ def main(argv: list[str] | None = None) -> int:
 
     args = ap.parse_args(argv)
     return {
-        "hook-stop": cmd_hook_stop, "init": cmd_init, "status": cmd_status, "on": cmd_on,
-        "off": cmd_off, "done-check": cmd_done_check, "loop": cmd_loop,
+        "hook-stop": cmd_hook_stop, "hook-session-start": cmd_hook_session_start, "init": cmd_init,
+        "status": cmd_status, "on": cmd_on, "off": cmd_off, "done-check": cmd_done_check, "loop": cmd_loop,
     }[args.cmd](args)
 
 
