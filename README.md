@@ -142,6 +142,21 @@ Then, inside Claude Code:
 
 That's it. Go get coffee. ☕
 
+**Using Codex?** Two commands, then trust the hooks with `/hooks` ([details](#install)):
+
+```bash
+codex plugin marketplace add qw1840317740/whiplash && codex plugin add whiplash@whiplash
+```
+
+**Or let your agent install it.** Paste this into Claude Code or Codex:
+
+```text
+Install the whiplash plugin from https://github.com/qw1840317740/whiplash for this agent
+(follow the "Installation" section of its README), then tell me what I still need to do myself.
+```
+
+The agent can run the install commands, though it may ask for permission because they write to your config directory. **Trusting the hooks is up to you:** in Codex that means `/hooks`. That's deliberate, since hooks run code on every turn.
+
 <a id="how-it-works"></a>
 
 ## 🧠 How it works
@@ -190,9 +205,24 @@ claude --plugin-dir /path/to/whiplash
 </details>
 
 <details>
-<summary><b>OpenAI Codex CLI</b></summary>
+<summary><b>OpenAI Codex CLI</b>: plugin, straight from GitHub</summary>
 
-Codex hooks are stable and on by default in current releases, and Codex can load this repo as a plugin because it reads `.claude-plugin/` manifests and `hooks/hooks.json`. If your version doesn't, set it up manually:
+Tested with Codex CLI 0.172:
+
+```bash
+codex plugin marketplace add qw1840317740/whiplash
+```
+
+```bash
+codex plugin add whiplash@whiplash
+```
+
+Then start Codex and run **`/hooks`** once to review and **trust** the two whiplash hooks (Stop and SessionStart). Codex never runs a hook you haven't trusted, and it asks again whenever the plugin's hooks change. Update later with `codex plugin marketplace upgrade whiplash`.
+
+To arm a task, ask Codex to *"use whiplash for this"*. It runs the skill's `whiplash.py init` itself.
+
+<details>
+<summary>Manual setup (older Codex, or no plugin support)</summary>
 
 ```bash
 git clone https://github.com/qw1840317740/whiplash ~/.whiplash-src
@@ -202,7 +232,7 @@ git clone https://github.com/qw1840317740/whiplash ~/.whiplash-src
 mkdir -p ~/.codex/skills && ln -s ~/.whiplash-src/skills/whiplash ~/.codex/skills/whiplash
 ```
 
-Add the hook to `~/.codex/hooks.json` (global) or `<project>/.codex/hooks.json`:
+Add the hook to `~/.codex/hooks.json` (global) or `<project>/.codex/hooks.json`, then trust it with `/hooks`:
 
 ```json
 {
@@ -216,7 +246,7 @@ Add the hook to `~/.codex/hooks.json` (global) or `<project>/.codex/hooks.json`:
 }
 ```
 
-Then run `/hooks` in Codex once to review and **trust** the new hook. Codex won't run untrusted hooks.
+</details>
 
 </details>
 

@@ -35,7 +35,7 @@ import sys
 import time
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 
 STATE_DIR = ".whiplash"
 STATE_FILE = "state.json"

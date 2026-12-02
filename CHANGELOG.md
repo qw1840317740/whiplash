@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1
+
+- Codex: installing straight from GitHub (`codex plugin marketplace add qw1840317740/whiplash`,
+  `codex plugin add whiplash@whiplash`) verified end to end with Codex CLI 0.172. The Stop hook
+  blocks an early stop and accepts a verified DONE; an unrelated session is left alone.
+- Fix: an unowned task is claimed only on real evidence of working on it. Codex lists installed
+  skill descriptions in every session's prompt, so "whiplash" in a transcript no longer counts.
+- README: Codex install section, and a prompt for letting the agent install whiplash itself
+
 ## 0.2.0
 
 Driven by open issues in similar tools (Ralph Loop, Codex early-stop reports, `/goal`):

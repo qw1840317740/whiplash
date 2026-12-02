@@ -142,6 +142,21 @@ claude plugin install whiplash@whiplash
 
 就这样。去冲杯咖啡吧。☕
 
+**用 Codex？** 两条命令，再用 `/hooks` 信任 hook 即可（[详情](#install)）：
+
+```bash
+codex plugin marketplace add qw1840317740/whiplash && codex plugin add whiplash@whiplash
+```
+
+**或者让 agent 自己装。** 把下面这段话发给 Claude Code 或 Codex：
+
+```text
+请从 https://github.com/qw1840317740/whiplash 为你自己安装 whiplash 插件
+（按它 README 里“安装”一节操作），装完告诉我还有哪些步骤需要我亲自完成。
+```
+
+agent 可以自己执行安装命令，不过这些命令要写入你的配置目录，它可能会先请求权限。**信任 hook 这一步必须由你来做**，在 Codex 里就是 `/hooks`。这是有意的设计，因为 hook 每一轮都会执行代码。
+
 <a id="how-it-works"></a>
 
 ## 🧠 工作原理
@@ -190,9 +205,24 @@ claude --plugin-dir /path/to/whiplash
 </details>
 
 <details>
-<summary><b>OpenAI Codex CLI</b></summary>
+<summary><b>OpenAI Codex CLI</b>：插件，直接从 GitHub 安装</summary>
 
-当前版本的 Codex 中，hooks 已稳定并默认开启。Codex 会读取 `.claude-plugin/` 清单和 `hooks/hooks.json`，所以能把本仓库当插件加载。如果你的版本不支持，可以手动配置：
+已在 Codex CLI 0.172 上实测：
+
+```bash
+codex plugin marketplace add qw1840317740/whiplash
+```
+
+```bash
+codex plugin add whiplash@whiplash
+```
+
+然后启动 Codex，执行一次 **`/hooks`**，审核并**信任** whiplash 的两个 hook（Stop 和 SessionStart）。Codex 不会执行未被信任的 hook，插件的 hook 有改动时也会要求重新信任。以后升级用 `codex plugin marketplace upgrade whiplash`。
+
+开启任务时，对 Codex 说“用 whiplash 做这个”，它会自己执行 skill 里的 `whiplash.py init`。
+
+<details>
+<summary>手动配置（旧版 Codex 或不支持插件时）</summary>
 
 ```bash
 git clone https://github.com/qw1840317740/whiplash ~/.whiplash-src
@@ -202,7 +232,7 @@ git clone https://github.com/qw1840317740/whiplash ~/.whiplash-src
 mkdir -p ~/.codex/skills && ln -s ~/.whiplash-src/skills/whiplash ~/.codex/skills/whiplash
 ```
 
-在 `~/.codex/hooks.json`（全局）或 `<项目>/.codex/hooks.json` 中加入：
+在 `~/.codex/hooks.json`（全局）或 `<项目>/.codex/hooks.json` 中加入下面的配置，然后用 `/hooks` 信任它：
 
 ```json
 {
@@ -216,7 +246,7 @@ mkdir -p ~/.codex/skills && ln -s ~/.whiplash-src/skills/whiplash ~/.codex/skill
 }
 ```
 
-然后在 Codex 里执行一次 `/hooks`，审核并**信任**这个 hook。Codex 不会执行未被信任的 hook。
+</details>
 
 </details>
 
