@@ -91,6 +91,10 @@ ANNOUNCE_RE = re.compile(
     r"continuing|proceeding|i'll now|starting on|then i'll)\b|接下来|下一步|我将|我会|现在开始|继续(进行|处理)",
     re.IGNORECASE,
 )
+# Strings that only appear in a transcript once a session has run the CLI, received a
+# whiplash nudge, used a marker, or been started by `whiplash.py loop`.
+AWARE_MARKERS = ("whiplash.py", "<whiplash>", "[whiplash", "managed by whiplash")
+
 TEST_PATH_RE = re.compile(
     r"(^|/)(tests?|__tests__|specs?)/|(^|/)test_[^/]+\.py$|_test\.(py|go)$|"
     r"\.(test|spec)\.[cm]?[jt]sx?$|Tests?\.(java|kt|cs|swift)$|_spec\.rb$",
@@ -287,8 +291,12 @@ def owns_session(state: dict, hook: dict) -> bool:
     # for a session whose transcript shows it knows about the task. Sessions without
     # a transcript (rare) are trusted.
     tp = hook.get("transcript_path")
-    if tp and "whiplash" not in _tail(tp).lower() and "whiplash" not in last_assistant_text(hook).lower():
-        return False
+    if tp:
+        seen = _tail(tp) + "\n" + last_assistant_text(hook)
+        # Evidence of actually working on the task. Not just ".whiplash/" or "whiplash": the
+        # skill description is listed in every session's prompt when the plugin is installed.
+        if not any(m in seen for m in AWARE_MARKERS):
+            return False
     if sid:
         state["session_id"] = sid
     return True

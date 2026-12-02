@@ -223,8 +223,14 @@ class WhiplashTest(unittest.TestCase):
         unrelated.write_text(json.dumps({"type": "user", "message": {"content": "fix the css"}}) + "\n")
         self.assertEqual(self.stop("done with css", session="x", transcript_path=str(unrelated)), {})
         self.assertEqual(self.state()["session_id"], "")
+        # merely having the skill listed (Codex puts installed skill descriptions in every
+        # session's prompt) is not enough to claim the task
+        listed = self.dir / "listed.jsonl"
+        listed.write_text(json.dumps({"type": "developer", "content": "whiplash:whiplash: ... Sets up a "
+                                      "checklist in .whiplash/PLAN.md and a Stop hook"}) + "\n")
+        self.assertEqual(self.stop("done", session="z", transcript_path=str(listed)), {})
         aware = self.dir / "aware.jsonl"
-        aware.write_text(json.dumps({"type": "user", "message": {"content": "read .whiplash/PLAN.md"}}) + "\n")
+        aware.write_text(json.dumps({"type": "tool", "content": "$ python3 whiplash.py status"}) + "\n")
         self.assertEqual(self.stop("ok", session="y", transcript_path=str(aware))["decision"], "block")
         self.assertEqual(self.state()["session_id"], "y")
         self.assertEqual(self.stop("ok", session="x", transcript_path=str(unrelated)), {})
