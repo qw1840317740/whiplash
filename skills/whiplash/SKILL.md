@@ -1,6 +1,6 @@
 ---
 name: whiplash
-description: Work protocol for long, hard, or open-ended tasks (building an app or feature end to end, large refactors, migrations, debugging until green, "keep going until it works"). Use when the user asks you to finish something big autonomously, says you keep stopping early, or invokes /whip. Sets up a checklist in .whiplash/PLAN.md and a Stop hook that refuses to let the turn end until the plan is done and verified, or a real blocker needs the human.
+description: Work protocol for long, hard, or open-ended tasks (building an app or feature end to end, large refactors, migrations, debugging until green, "keep going until it works", "keep trying different directions", 一直尝试/不要停). Use when the user asks you to finish something big autonomously, says you keep stopping early, or invokes /whip. Sets up a checklist in .whiplash/PLAN.md and a Stop hook that refuses to let the turn end until the plan is done and verified, or a real blocker needs the human.
 ---
 
 # whiplash: finish the job
@@ -23,6 +23,27 @@ python3 <plugin-or-skill-dir>/scripts/whiplash.py init "<one-line goal>" --verif
   with `whiplash.py init --verify "..."` (re-running `init` keeps the plan).
 - This creates `.whiplash/PLAN.md`, `.whiplash/NOTES.md`, and adds `.whiplash/` to
   `.git/info/exclude`.
+
+### It may already be armed
+
+If the user's message asked you to keep going ("keep trying", "一直尝试", "different directions"),
+the prompt hook has already armed whiplash in **explore mode** and told you so. Don't run `init`
+again; start writing the plan.
+
+### Explore mode (open-ended tasks)
+
+For research and "find the best approach" work there is no natural finish line, so a short plan
+that you check off is not the end. In explore mode (`init --explore`, or auto-armed):
+
+- Put candidate directions in PLAN.md as `- [ ]` items, and add new ones as you learn.
+- Log **every direction you actually tried** as one line under `## Directions` in
+  `.whiplash/NOTES.md`: what you did, the result, and your verdict.
+- DONE is accepted when a direction passes the `--verify` command, or once you have logged at
+  least `min_directions` directions **and** spent `min_minutes`. Until then, finishing a
+  write-up just gets you sent back with a request to try something genuinely different.
+- When you run low on ideas: invert an assumption, change the data or time window, use a
+  different method or metric, attack the strongest objection to your best result, look for the
+  mechanism behind it, or test out of sample.
 
 ## 2. Write the plan before coding
 
@@ -92,6 +113,11 @@ Anything else (stopping silently, ending with a question, ending with a summary)
 blocked, and you will be prompted with the next unchecked items. Repeated stops with no
 change to the repo or plan trigger a "change your approach" warning, and eventually the
 hook gives up and lets the session end, so spinning in place only wastes time.
+
+## The human's controls
+
+The user can type `whiplash off` (or `停止鞭策`) to disarm and `whiplash status` to check
+progress. Those messages are handled by the hook and never reach you.
 
 ## Commands
 

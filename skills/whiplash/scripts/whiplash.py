@@ -35,7 +35,7 @@ import sys
 import time
 from pathlib import Path
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 
 STATE_DIR = ".whiplash"
 STATE_FILE = "state.json"
@@ -52,6 +52,10 @@ DEFAULTS = {
     "active": False,
     "status": "idle",          # idle | running | blocked | done | gave_up
     "goal": "",
+    "mode": "build",           # build: finish the checklist | explore: keep trying new directions
+    "min_minutes": 0,          # explore: minimum effort before DONE without a passing verify
+    "min_directions": 0,       # explore: minimum distinct directions logged in NOTES.md
+    "auto_armed": False,       # armed by the prompt hook from the human's own words
     "verify": "",              # shell command that must exit 0 before DONE is accepted
     "verify_timeout": 900,     # seconds
     "max_nudges": 60,          # hard cap on blocked stops per task
@@ -95,6 +99,31 @@ ANNOUNCE_RE = re.compile(
 # whiplash nudge, used a marker, or been started by `whiplash.py loop`.
 AWARE_MARKERS = ("whiplash.py", "<whiplash>", "[whiplash", "managed by whiplash")
 
+# The human asking for persistence, in their own prompt. Arms explore mode automatically.
+PERSIST_RE = re.compile(
+    r"一直(尝试|试|干|做|搞|跑|找|优化|探索|迭代|改)|不要停|别停|不准停|不许停|持续(尝试|探索|优化|迭代|改进)|"
+    r"(换|从)(个|种|一个|一种|不同|多个|几个|各种)?(的)?(方向|思路|角度|办法)|不同(的)?(方向|思路|角度|方案|办法)|多(个|种)(方向|思路|方案|办法)|(试|用|找|想)(几|多|各)(个|种)(办法|思路|方向|方案)|"
+    r"直到(完成|成功|搞定|跑通|做完|找到|通过)|(做|干|搞)完为止|穷尽|"
+    r"\bkeep (going|trying|working|iterating|digging|at it)\b|\bdon'?t (stop|give up)\b|\bnever stop\b|"
+    r"\buntil (it works|it'?s done|done|green|you find|all tests pass)\b|"
+    r"\b(try|explore) (different|other|multiple|many) (approaches|directions|angles|ideas)\b|"
+    r"\bexhaustive(ly)?\b|\bgrind (on|through|until)\b",
+    re.IGNORECASE,
+)
+# The human turning it off, as the whole message.
+OFF_RE = re.compile(
+    r"^\s*/?(whiplash|whip)\s+(off|stop|disable)\s*[.!。！]?\s*$|^\s*(停止鞭策|关闭鞭策|关掉whiplash|关闭\s*whiplash|whiplash\s*关闭)\s*[.!。！]?\s*$",
+    re.IGNORECASE,
+)
+STATUS_RE = re.compile(r"^\s*/?(whiplash|whip)\s+status\s*\??\s*$", re.IGNORECASE)
+DIRECTIONS_HEADING_RE = re.compile(r"^\s*#{1,6}\s*(directions|方向)\b", re.IGNORECASE)
+
+AUTO_DEFAULTS = {  # override with env WHIPLASH_AUTO_<KEY>; WHIPLASH_AUTO=0 disables auto-arming
+    "min_minutes": 20.0,
+    "min_directions": 4,
+    "max_minutes": 180.0,
+}
+
 TEST_PATH_RE = re.compile(
     r"(^|/)(tests?|__tests__|specs?)/|(^|/)test_[^/]+\.py$|_test\.(py|go)$|"
     r"\.(test|spec)\.[cm]?[jt]sx?$|Tests?\.(java|kt|cs|swift)$|_spec\.rb$",
@@ -124,7 +153,30 @@ NOTES_TEMPLATE = """# Working notes
 
 <!-- Facts learned, decisions made, dead ends tried, current hypothesis.
      Keep it short; this is what a fresh session reads to resume. -->
+
+## Directions
+
+<!-- Explore mode: one line per distinct approach you actually tried, with the result, e.g.
+     - Volume-weighted entry signal: +12% on Sept, fails robustness at 10% cost. Dead end.
+     Only lines in this section count towards the minimum number of directions. -->
 """
+
+
+def count_directions(root: Path) -> int:
+    """List items under the '## Directions' heading of NOTES.md (comments ignored)."""
+    text = re.sub(r"<!--.*?-->", "", read_text(root / STATE_DIR / NOTES_FILE) or "", flags=re.DOTALL)
+    count, inside = 0, False
+    for line in text.splitlines():
+        if re.match(r"^\s*#{1,6}\s", line):
+            inside = bool(DIRECTIONS_HEADING_RE.match(line))
+            continue
+        if inside and re.match(r"^\s*(?:[-*+]|\d+[.)])\s+\S", line):
+            count += 1
+    return count
+
+
+def elapsed_minutes(state: dict) -> float:
+    return (time.time() - float(state["started_at"])) / 60 if state.get("started_at") else 0.0
 
 
 # --------------------------------------------------------------------------- utils
@@ -350,6 +402,16 @@ PROTOCOL = (
     "continue?', do not stop to summarise, do not wait for approval of routine steps - keep working."
 )
 
+EXPLORE_ADVICE = (
+    "Log every approach you actually tried as one line under '## Directions' in .whiplash/NOTES.md "
+    "(what, result, verdict). Then pick a direction that is genuinely different from all of them: "
+    "invert an assumption, change the data or time window, use a different method or metric, attack "
+    "the strongest objection to your best result, look for the mechanism behind it, or test it "
+    "out of sample. Add it to PLAN.md and run it now. A finished write-up is not the end of the "
+    "task: finish when a direction passes verification, or when the minimum effort is reached and "
+    "you can say why the remaining directions are not worth it."
+)
+
 STALL_ADVICE = (
     "Nothing in the repo, PLAN.md or NOTES.md changed for {n} consecutive stop attempts - you are "
     "spinning. Change approach now: split the current item into smaller steps in PLAN.md, write a "
@@ -416,14 +478,27 @@ def decide(root: Path, state: dict, hook: dict) -> tuple[str, str | None, dict]:
                 "reason, then finish again."
             ), state
         ok, out = run_verify(root, state)
-        if not ok:
+        note = ""
+        if state.get("mode") == "explore" and not (ok and state.get("verify")):
+            # No proven solution: only an exhausted search counts as done.
+            dirs, mins = count_directions(root), elapsed_minutes(state)
+            need_d, need_m = int(state.get("min_directions") or 0), float(state.get("min_minutes") or 0)
+            if dirs < need_d or mins < need_m:
+                failed = f"\nVerification is not passing yet:\n{out}\n" if state.get("verify") and not ok else ""
+                return "block", (
+                    f"[whiplash explore] Not done: you have logged {dirs}/{need_d} directions in "
+                    f".whiplash/NOTES.md and spent {mins:.0f}/{need_m:g} minutes.{failed}\n"
+                    + EXPLORE_ADVICE
+                ), state
+            note = f"explored {dirs} directions in {mins:.0f} min" + (" without passing verification" if state.get("verify") else "")
+        elif not ok:
             return "block", (
                 "[whiplash] You said DONE but the verification command failed. Fix it and try again.\n"
                 f"{out}"
             ), state
         state["active"] = False
         state["status"] = "done"
-        state["last_reason"] = ""
+        state["last_reason"] = note
         return "allow", None, state
 
     # No (valid) marker: the agent is trying to stop early.
@@ -466,6 +541,12 @@ def decide(root: Path, state: dict, hook: dict) -> tuple[str, str | None, dict]:
         parts.append(
             "You announced your next step but ended the turn without taking it. Don't describe it - "
             "do it now: start with the tool call."
+        )
+    if state.get("mode") == "explore":
+        parts.append(
+            f"Explore mode: {count_directions(root)}/{state.get('min_directions')} directions logged under "
+            f"'## Directions' in .whiplash/NOTES.md, {elapsed_minutes(state):.0f}/{state.get('min_minutes'):g} "
+            "minutes spent. " + EXPLORE_ADVICE
         )
     if state["stall"] >= int(state.get("stall_limit", 3)):
         parts.append(STALL_ADVICE.format(n=state["stall"]))
@@ -531,6 +612,9 @@ def cmd_hook_stop(_args) -> int:
 def session_context(root: Path, state: dict) -> str:
     summary, _, _ = progress_lines(root, limit=8)
     verify = f"\nVerification gate: `{state['verify']}`" if state.get("verify") else ""
+    if state.get("mode") == "explore":
+        verify += (f"\nExplore mode: {count_directions(root)}/{state.get('min_directions')} directions logged, "
+                   f"{elapsed_minutes(state):.0f}/{state.get('min_minutes'):g} min. " + EXPLORE_ADVICE)
     return (
         f"[whiplash] A long-running task is active in {root} and you own it. Your earlier context may "
         f"have been compacted, so rely on the files: read .whiplash/PLAN.md and .whiplash/NOTES.md "
@@ -559,6 +643,104 @@ def cmd_hook_session_start(_args) -> int:
     log_event(root, event="session_start", source=hook.get("source"), session_id=hook.get("session_id"))
     _emit({"hookSpecificOutput": {"hookEventName": "SessionStart",
                                   "additionalContext": session_context(root, state)}})
+    return 0
+
+
+# --------------------------------------------------------------------------- hook: UserPromptSubmit
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+def _archive_previous(root: Path) -> None:
+    """Move a finished task's PLAN/NOTES aside so a new task starts clean."""
+    d = root / STATE_DIR
+    dest = d / "archive" / _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    for name in (PLAN_FILE, NOTES_FILE):
+        if (d / name).exists():
+            dest.mkdir(parents=True, exist_ok=True)
+            os.replace(d / name, dest / name)
+
+
+def _status_text(root: Path, st: dict) -> str:
+    _, unchecked, checked = read_plan(root)
+    line = (f"whiplash: {st.get('status')} ({'on' if st.get('active') else 'off'}), mode {st.get('mode')}, "
+            f"{checked} done / {len(unchecked)} open, {st.get('nudges')} nudges, {elapsed_minutes(st):.0f} min")
+    if st.get("mode") == "explore":
+        line += f", {count_directions(root)}/{st.get('min_directions')} directions"
+    return line
+
+
+def cmd_hook_prompt(_args) -> int:
+    """UserPromptSubmit: the human's own words arm, disarm or query whiplash."""
+    raw = sys.stdin.read()
+    try:
+        hook = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        return 0
+    prompt = str(hook.get("prompt") or "")
+    sid = str(hook.get("session_id") or "")
+    cwd = hook.get("cwd") or os.getcwd()
+    root = find_root(cwd)
+    state = load_state(root) if root else None
+    mine = bool(state) and (not state.get("session_id") or not sid or state.get("session_id") == sid)
+
+    if OFF_RE.match(prompt) or STATUS_RE.match(prompt):
+        if not root or not mine:
+            _emit({"decision": "block", "reason": "whiplash: no task of this session is active here."})
+            return 0
+        if OFF_RE.match(prompt):
+            state.update({"active": False, "status": "idle" if state.get("status") == "running" else state.get("status")})
+            save_state(root, state)
+            log_event(root, event="off", by="human_prompt", session_id=sid)
+            _emit({"decision": "block", "reason": "whiplash: off. The agent can stop normally now."})
+        else:
+            _emit({"decision": "block", "reason": _status_text(root, state)})
+        return 0
+
+    if state and state.get("active"):
+        if mine:  # the human is engaged again: fresh nudge budget, resume after BLOCKED
+            state.update({"status": "running", "nudges": 0, "stall": 0})
+            if sid and not state.get("session_id"):
+                state["session_id"] = sid
+            save_state(root, state)
+        return 0
+
+    if os.environ.get("WHIPLASH_AUTO", "1") == "0" or not PERSIST_RE.search(prompt):
+        return 0
+    top = _run(["git", "rev-parse", "--show-toplevel"], Path(cwd)).strip()
+    if not top:
+        return 0  # only auto-arm inside a git repository, never in a home or temp directory
+    target = Path(top)
+    if state is not None and root == target and state.get("goal"):
+        _archive_previous(target)
+    min_m = _env_float("WHIPLASH_AUTO_MIN_MINUTES", AUTO_DEFAULTS["min_minutes"])
+    min_d = int(_env_float("WHIPLASH_AUTO_MIN_DIRECTIONS", AUTO_DEFAULTS["min_directions"]))
+    max_m = _env_float("WHIPLASH_AUTO_MAX_MINUTES", AUTO_DEFAULTS["max_minutes"])
+    goal = re.sub(r"\s+", " ", prompt).strip()[:300]
+    import contextlib
+    import io
+    with contextlib.redirect_stdout(io.StringIO()):
+        main(["init", goal, "--dir", str(target), "--session", sid, "--explore",
+              "--min-minutes", str(min_m), "--min-directions", str(min_d), "--max-minutes", str(max_m)])
+    st = load_state(target)
+    st["auto_armed"] = True
+    save_state(target, st)
+    log_event(target, event="auto_arm", session_id=sid, goal=goal)
+    _emit({
+        "systemMessage": (f"whiplash armed (explore mode): the agent keeps going until a direction passes "
+                          f"verification or it has tried {min_d}+ directions over {min_m:g}+ min "
+                          f"(hard stop at {max_m:g} min). Say \"whiplash off\" to disarm."),
+        "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": (
+            f"[whiplash] The user asked you to keep going, so whiplash is now armed in {target} in explore "
+            f"mode. Before you start: write candidate directions into .whiplash/PLAN.md as `- [ ]` items "
+            f"(the whiplash skill describes the protocol). While working, log every direction you try under "
+            f"'## Directions' in .whiplash/NOTES.md. You may finish only when a direction passes verification, "
+            f"or after at least {min_d} logged directions and {min_m:g} minutes of work.\n\n" + PROTOCOL)},
+    })
     return 0
 
 
@@ -608,7 +790,12 @@ def cmd_init(args) -> int:
         state["baseline_tests"] = tracked_test_files(root)
     if args.verify is not None:
         state["verify"] = args.verify
-    for key in ("max_nudges", "stall_limit", "stall_giveup", "verify_timeout", "max_minutes", "notify"):
+    if args.explore:
+        state["mode"] = "explore"
+        state["min_minutes"] = args.min_minutes if args.min_minutes is not None else (state.get("min_minutes") or AUTO_DEFAULTS["min_minutes"])
+        state["min_directions"] = args.min_directions if args.min_directions is not None else (state.get("min_directions") or AUTO_DEFAULTS["min_directions"])
+    for key in ("max_nudges", "stall_limit", "stall_giveup", "verify_timeout", "max_minutes", "notify",
+                "min_minutes", "min_directions"):
         val = getattr(args, key)
         if val is not None:
             state[key] = val
@@ -627,6 +814,9 @@ def cmd_init(args) -> int:
     print(f"whiplash {VERSION} armed in {root}")
     print(f"  goal:    {state['goal'] or '(none - edit .whiplash/PLAN.md)'}")
     print(f"  verify:  {state.get('verify') or '(none)'}")
+    if state.get("mode") == "explore":
+        print(f"  mode:    explore (finish after a passing verify, or {state['min_directions']}+ directions "
+              f"and {state['min_minutes']:g}+ min)")
     print(f"  session: {state['session_id'] or '(next whiplash-aware session claims it)'}")
     budget = f" max_minutes={state['max_minutes']}" if state.get("max_minutes") else ""
     print(f"  limits:  max_nudges={state['max_nudges']} stall_limit={state['stall_limit']} stall_giveup={state['stall_giveup']}{budget}")
@@ -672,6 +862,8 @@ def cmd_status(args) -> int:
         elapsed = f"   elapsed: {mins:.0f} min" + (f"/{st['max_minutes']}" if st.get("max_minutes") else "")
     print(f"nudges:   {st['nudges']}/{st['max_nudges']}   stall: {st['stall']} (advice at {st['stall_limit']}, give up at {st['stall_giveup']}){elapsed}")
     print(f"plan:     {checked} checked, {len(unchecked)} open")
+    if st.get("mode") == "explore":
+        print(f"explore:  {count_directions(root)}/{st['min_directions']} directions, minimum {st['min_minutes']:g} min")
     for u in unchecked[:10]:
         print(f"          - [ ] {u}")
     if st.get("last_reason"):
@@ -818,6 +1010,7 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("hook-stop", help="Stop hook entry point (reads hook JSON on stdin)")
     sub.add_parser("hook-session-start", help="SessionStart hook: re-inject the task after compaction/resume")
+    sub.add_parser("hook-prompt", help="UserPromptSubmit hook: arm/disarm/query from the human's own words")
 
     p = sub.add_parser("init", help="arm whiplash for a task in this directory")
     p.add_argument("goal", nargs="?", default=None)
@@ -829,6 +1022,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--verify-timeout", dest="verify_timeout", type=int)
     p.add_argument("--notify", help="shell command run when the task ends; gets WHIPLASH_STATUS/GOAL/REASON/ROOT")
     p.add_argument("--no-blocked", action="store_true", help="never accept BLOCKED")
+    p.add_argument("--explore", action="store_true",
+                   help="open-ended task: keep trying new directions (finish on passing verify or min effort)")
+    p.add_argument("--min-minutes", dest="min_minutes", type=float, help="explore: minimum minutes of effort")
+    p.add_argument("--min-directions", dest="min_directions", type=int, help="explore: minimum directions tried")
     p.add_argument("--session", help="bind to this agent session id (default: from the agent's environment)")
     p.add_argument("--force", action="store_true", help="allow changing the verify command from inside an agent")
     p.add_argument("--dir")
@@ -846,7 +1043,8 @@ def main(argv: list[str] | None = None) -> int:
 
     args = ap.parse_args(argv)
     return {
-        "hook-stop": cmd_hook_stop, "hook-session-start": cmd_hook_session_start, "init": cmd_init,
+        "hook-stop": cmd_hook_stop, "hook-session-start": cmd_hook_session_start, "hook-prompt": cmd_hook_prompt,
+        "init": cmd_init,
         "status": cmd_status, "on": cmd_on, "off": cmd_off, "done-check": cmd_done_check, "loop": cmd_loop,
     }[args.cmd](args)
 

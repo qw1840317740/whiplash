@@ -1,5 +1,5 @@
 {
-  "description": "whiplash: block premature stops while a .whiplash task is active, and re-inject the task after compaction",
+  "description": "whiplash: block premature stops while a task is active, re-inject the task after compaction, and arm/disarm from the human's own words",
   "hooks": {
     "Stop": [
       {
@@ -21,6 +21,18 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/whiplash/scripts/whiplash.py\" hook-session-start || python \"${CLAUDE_PLUGIN_ROOT}/skills/whiplash/scripts/whiplash.py\" hook-session-start",
             "commandWindows": "python \"%PLUGIN_ROOT%\\skills\\whiplash\\scripts\\whiplash.py\" hook-session-start",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/whiplash/scripts/whiplash.py\" hook-prompt || python \"${CLAUDE_PLUGIN_ROOT}/skills/whiplash/scripts/whiplash.py\" hook-prompt",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\skills\\whiplash\\scripts\\whiplash.py\" hook-prompt",
             "timeout": 30
           }
         ]

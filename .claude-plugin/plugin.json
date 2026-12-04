@@ -1,6 +1,6 @@
 {
   "name": "whiplash",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Keep Claude Code / Codex working on long, hard tasks until they are actually done: a plan-driven work protocol plus a Stop hook that blocks premature stops.",
   "author": {
     "name": "qw1840317740"

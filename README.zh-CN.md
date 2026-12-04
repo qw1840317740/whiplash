@@ -251,6 +251,21 @@ mkdir -p ~/.codex/skills && ln -s ~/.whiplash-src/skills/whiplash ~/.codex/skill
 </details>
 
 <details>
+<details>
+<summary><b>云端会话</b>（claude.ai/code、Claude App）</summary>
+
+云端会话每次都在一个全新的容器里启动，你在本机装的插件那里没有。把下面两行加进云端环境的**初始化脚本**（setup script，在环境设置里点 Edit），它会在每次会话启动前运行：
+
+```bash
+claude plugin marketplace add qw1840317740/whiplash
+claude plugin install whiplash@whiplash
+```
+
+也可以在项目的 `.claude/settings.json` 里用 `extraKnownMarketplaces` + `enabledPlugins` 声明，方便团队成员使用。但 Claude Code 只把它当作“推荐”，每个人要在 `/plugin` 里确认一次，不会自动安装。
+
+</details>
+
+<details>
 <summary><b>手动安装 / 其他支持 Stop hook 的 agent</b></summary>
 
 1. 把 `skills/whiplash/` 复制到 agent 的 skills 目录（例如 `~/.claude/skills/whiplash`）。
@@ -302,6 +317,32 @@ plan:     7 checked, 3 open
 
 </details>
 
+### 🗣 或者直接说
+
+装好插件后，不需要 `/whip` 也不需要 `init`，平时怎么说就怎么说：
+
+```text
+一直尝试，不同方向找方案：把回测的夏普比率提上去
+keep trying different approaches until the p95 latency is under 200 ms
+```
+
+一个在你发消息时运行的 hook 会识别“一直尝试 / 别停 / 不同方向 / 直到跑通 / keep trying”等说法（中英文都支持），自动为当前会话开启**探索模式**，并显示一行提示。下面两条纯文本命令由 hook 直接处理，不会发给 agent：
+
+| 你输入 | 效果 |
+|---|---|
+| `whiplash off` / `停止鞭策` | 关闭，agent 可以正常停下 |
+| `whiplash status` | 查看进度、已尝试的方向数、已用时间 |
+
+只会在 git 仓库里自动开启，也不会接管其他会话的任务。设置环境变量 `WHIPLASH_AUTO=0` 可以关掉自动开启。默认要求（至少 4 个方向、至少 20 分钟、最长 180 分钟）可以用 `WHIPLASH_AUTO_MIN_DIRECTIONS`、`WHIPLASH_AUTO_MIN_MINUTES`、`WHIPLASH_AUTO_MAX_MINUTES` 调整。
+
+### 🧭 探索模式：研究和开放式问题
+
+“找个更好的方案”没有一张做完就算结束的清单，所以 agent 很容易试三个点子、写份漂亮报告就停了。探索模式下，它要把每个尝试过的方向记在 `.whiplash/NOTES.md` 的 `## Directions` 下面。只有某个方向**通过了 `--verify`**，或者**至少试了 N 个方向、用了 M 分钟**，DONE 才会被接受。在此之前每次想停，都会被打回去，并被要求换一个真正不同的方向：推翻一个假设、换数据、攻击当前最好结果的弱点、做样本外检验。
+
+```bash
+python3 skills/whiplash/scripts/whiplash.py init "找到扣除 10% 成本后仍有效的信号" --explore --min-directions 6 --min-minutes 45
+```
+
 ### 🔁 超长任务
 
 单个会话的上下文迟早会用完。`loop` 会不断开新的 headless 会话，每次都从计划文件接着干：
@@ -330,6 +371,9 @@ python3 skills/whiplash/scripts/whiplash.py loop --agent codex --max-rounds 20 -
 | `--stall-limit N` | `3` | 连续多少次无进展后要求换思路 |
 | `--stall-giveup N` | `12` | 连续多少次无进展后放它停下 |
 | `--max-minutes M` | `0`（不限） | 运行时长上限，超时后允许停止 |
+| `--explore` | 关 | 开放式任务：验证通过，或达到下面的最低投入后才算完成 |
+| `--min-directions N` | 配合 `--explore` 时为 `4` | NOTES.md 的 `## Directions` 下至少要记录的方向数 |
+| `--min-minutes M` | 配合 `--explore` 时为 `20` | 验证未通过时，DONE 之前至少要投入的分钟数 |
 | `--notify CMD` | 无 | 任务结束时执行的命令，可读取环境变量 `WHIPLASH_STATUS`、`WHIPLASH_GOAL`、`WHIPLASH_REASON`、`WHIPLASH_ROOT` |
 | `--no-blocked` | 关 | 永不接受 `BLOCKED`（完全无人值守时使用） |
 | `--session ID` | 取自 agent 环境 | 绑定到指定会话。默认是执行 `init` 的 agent 会话，或第一个真正处理这个任务的会话 |
@@ -396,6 +440,18 @@ Claude Code 和 Codex 现在都内置了 **`/goal`** 命令，Ralph Loop 插件�
 <summary><b>它真的需要我拍板怎么办？</b></summary>
 
 它会以 `<whiplash>BLOCKED: <一句话的问题></whiplash>` 结尾，这次停止会被放行。你回答之后，执行 `whiplash.py on`（或直接回复它）就能继续。完全无人值守时可以用 `--no-blocked`。
+</details>
+
+<details>
+<summary><b>它还是做一点就停了，为什么？</b></summary>
+
+按顺序排查：
+
+1. **agent 运行的地方装了吗？** `claude plugin list` / `codex plugin list` 里应该能看到 `whiplash@whiplash`。云端会话要用上面说的初始化脚本安装。
+2. **Codex：信任 hook 了吗？** 执行 `/hooks`。未被信任的 hook 永远不会运行。
+3. **开启了吗？** 输入 `whiplash status`。如果没有生效中的任务：在 git 仓库里说“一直尝试……”，或者用 `/whip`，或者执行 `init`。
+4. **是开放式任务吗？** 用探索模式。普通模式下，清单短、全部勾完就算完成。
+5. **它是不是报了 BLOCKED，或者触发了上限？** `whiplash.py status` 会显示原因（拦截次数上限、长时间没进展、超时）。调整上限后输入 `whiplash on`，或者直接回复它。
 </details>
 
 <details>

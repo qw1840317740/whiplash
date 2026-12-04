@@ -251,6 +251,21 @@ Add the hook to `~/.codex/hooks.json` (global) or `<project>/.codex/hooks.json`,
 </details>
 
 <details>
+<details>
+<summary><b>Cloud sessions</b> (claude.ai/code, Claude app)</summary>
+
+Cloud sessions start in a fresh container, so a plugin installed on your laptop isn't there. Add these two lines to your cloud environment's **setup script** (environment settings → Edit), which runs before every session starts:
+
+```bash
+claude plugin marketplace add qw1840317740/whiplash
+claude plugin install whiplash@whiplash
+```
+
+Declaring it in a project's `.claude/settings.json` (`extraKnownMarketplaces` + `enabledPlugins`) also works for teammates, but Claude Code treats it as a *suggestion* that each person accepts in `/plugin`, so it isn't installed automatically.
+
+</details>
+
+<details>
 <summary><b>Manual / any agent with Stop hooks</b></summary>
 
 1. Copy `skills/whiplash/` into your agent's skills directory (e.g. `~/.claude/skills/whiplash`).
@@ -302,6 +317,32 @@ plan:     7 checked, 3 open
 
 </details>
 
+### 🗣 Or just say it
+
+With the plugin installed, you don't need `/whip` or `init`. Say what you'd normally say:
+
+```text
+一直尝试，不同方向找方案：把回测的夏普比率提上去
+keep trying different approaches until the p95 latency is under 200 ms
+```
+
+A prompt hook recognises "keep trying / don't stop / different directions / until it works" (English and Chinese) and arms whiplash in **explore mode** for that session. You'll see a one-line notice. Two plain-text commands are handled by the hook and never reach the agent:
+
+| You type | Effect |
+|---|---|
+| `whiplash off` / `停止鞭策` | Disarm. The agent can stop normally |
+| `whiplash status` | Show progress, directions tried, minutes spent |
+
+Auto-arming only happens inside a git repository and never takes over another session's task. Set `WHIPLASH_AUTO=0` to turn it off. The defaults (4 directions, 20 min minimum, 180 min cap) can be changed with `WHIPLASH_AUTO_MIN_DIRECTIONS`, `WHIPLASH_AUTO_MIN_MINUTES` and `WHIPLASH_AUTO_MAX_MINUTES`.
+
+### 🧭 Explore mode: research and open-ended problems
+
+"Find a better approach" has no checklist that ends it, so an agent can try three ideas, write a nice report and stop. In explore mode it logs every direction it tries under `## Directions` in `.whiplash/NOTES.md`. DONE is accepted only when one direction **passes `--verify`**, or after **at least N directions and M minutes**. Until then, each attempt to stop sends it back with a push to try something genuinely different: invert an assumption, change the data, attack the best result's weakest point, test out of sample.
+
+```bash
+python3 skills/whiplash/scripts/whiplash.py init "Find a signal that survives 10% costs" --explore --min-directions 6 --min-minutes 45
+```
+
 ### 🔁 Very long tasks
 
 A single session eventually runs out of context. `loop` keeps starting new headless sessions, each resuming from the plan files:
@@ -330,6 +371,9 @@ Set these with `init` flags. They are stored in `.whiplash/state.json`.
 | `--stall-limit N` | `3` | No-progress stops before the "change approach" push |
 | `--stall-giveup N` | `12` | No-progress stops before letting the agent stop |
 | `--max-minutes M` | `0` (off) | Wall-clock budget, after which the agent may stop |
+| `--explore` | off | Open-ended task: finish on a passing verify, or after the minimum effort below |
+| `--min-directions N` | `4` with `--explore` | Directions that must be logged under `## Directions` in NOTES.md |
+| `--min-minutes M` | `20` with `--explore` | Minimum minutes of work before DONE without a passing verify |
 | `--notify CMD` | *none* | Run when the task ends; gets `WHIPLASH_STATUS`, `WHIPLASH_GOAL`, `WHIPLASH_REASON`, `WHIPLASH_ROOT` |
 | `--no-blocked` | off | Never accept `BLOCKED` (fully unattended runs) |
 | `--session ID` | from agent env | Bind to a specific session. Defaults to the agent running `init`, or the first session that works on the task |
@@ -396,6 +440,18 @@ Only if every PLAN item is checked **and** your `--verify` command passes (the h
 <summary><b>What if it really needs me?</b></summary>
 
 It ends with `<whiplash>BLOCKED: <one-line question></whiplash>` and the stop is allowed. Answer it, then run `whiplash.py on` (or just reply) to continue. Use `--no-blocked` for fully unattended runs.
+</details>
+
+<details>
+<summary><b>It still stopped early. Why?</b></summary>
+
+Work through these in order:
+
+1. **Is it installed where the agent runs?** `claude plugin list` / `codex plugin list` should show `whiplash@whiplash`. Cloud sessions need the setup script above.
+2. **Codex: did you trust the hooks?** Run `/hooks`. Untrusted hooks never run.
+3. **Was it armed?** Type `whiplash status`. If nothing is active, either say "keep trying …" in a git repo, use `/whip`, or run `init`.
+4. **Open-ended task?** Use explore mode. In build mode, a short checklist that's all checked off counts as done.
+5. **Did it say BLOCKED or hit a limit?** `whiplash.py status` shows the reason (`max_nudges`, no progress, time budget). Adjust the limits and type `whiplash on`, or simply reply.
 </details>
 
 <details>

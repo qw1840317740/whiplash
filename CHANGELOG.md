@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0
+
+Fixes "it still did a bit and stopped" on open-ended tasks.
+
+### Added
+- **Auto-arm from your own words.** A `UserPromptSubmit` hook spots "keep trying / don't stop / different directions / until it works" (English and Chinese) and arms whiplash in explore mode for the current session, inside git repos only. `WHIPLASH_AUTO=0` disables it; `WHIPLASH_AUTO_MIN_DIRECTIONS`, `WHIPLASH_AUTO_MIN_MINUTES` and `WHIPLASH_AUTO_MAX_MINUTES` tune the defaults.
+- **Explore mode** (`init --explore --min-directions N --min-minutes M`). DONE needs a passing `--verify`, or N directions logged under `## Directions` in NOTES.md plus M minutes of work. Early stops are sent back with suggestions for genuinely different directions.
+- `whiplash off` / `停止鞭策` and `whiplash status` typed as chat messages are handled by the hook and never reach the agent.
+- A reply from the human resets the nudge and stall counters.
+- The previous task's PLAN/NOTES are archived to `.whiplash/archive/` when a new task auto-arms.
+- README: cloud session (claude.ai/code) install via the environment setup script, and an "It still stopped early" FAQ.
+
 ## 0.2.1
 
 - Codex: installing straight from GitHub (`codex plugin marketplace add qw1840317740/whiplash`,

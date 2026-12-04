@@ -349,5 +349,116 @@ class WhiplashTest(unittest.TestCase):
         self.assertIn("unreadable", out["systemMessage"])
 
 
+    # ---- v0.3: prompt hook + explore mode ----------------------------------------
+    def prompt(self, text, session="s1", env=None):
+        payload = {"session_id": session, "cwd": str(self.dir), "hook_event_name": "UserPromptSubmit",
+                   "prompt": text, "transcript_path": None}
+        e = {k: v for k, v in os.environ.items() if k not in SESSION_VARS}
+        e.update(env or {})
+        r = subprocess.run([sys.executable, str(SCRIPT), "hook-prompt"], cwd=self.dir, input=json.dumps(payload),
+                           env=e, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout) if r.stdout.strip() else {}
+
+    def test_persistence_phrases_auto_arm_explore_mode(self):
+        for text in ["一直尝试，不同方向找方案", "keep trying until it works", "别停，直到跑通为止",
+                     "Try different approaches to speed this up", "换个思路继续优化",
+                     "多试几种办法", "don't give up on this"]:
+            d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
+            subprocess.run(["git", "init", "-q", d.name], check=True)
+            self.dir = Path(d.name)
+            out = self.prompt(text)
+            self.assertIn("explore mode", out["hookSpecificOutput"]["additionalContext"], text)
+            self.assertIn("whiplash off", out["systemMessage"])
+            st = self.state()
+            self.assertEqual((st["mode"], st["session_id"], st["active"], st["auto_armed"]), ("explore", "s1", True, True))
+
+    def test_ordinary_prompts_do_not_arm(self):
+        for text in ["fix the typo in README", "这个函数为什么报错？", "stop the server", "持续集成怎么配置",
+                     "换个方法名", "用不同的方法实现这个接口", "keep the old API", "don't change the tests",
+                     "until tomorrow is fine", "一直报错怎么办"]:
+            self.assertEqual(self.prompt(text), {}, text)
+        self.assertFalse((self.dir / ".whiplash").exists())
+
+    def test_auto_arm_can_be_disabled_and_needs_git(self):
+        self.assertEqual(self.prompt("keep going", env={"WHIPLASH_AUTO": "0"}), {})
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
+        self.dir = Path(d.name)  # not a git repo
+        self.assertEqual(self.prompt("keep going"), {})
+        self.assertFalse((self.dir / ".whiplash").exists())
+
+    def test_human_off_and_status_commands(self):
+        self.prompt("一直尝试")
+        out = self.prompt("whiplash status")
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("explore", out["reason"])
+        out = self.prompt("停止鞭策")
+        self.assertIn("off", out["reason"])
+        self.assertFalse(self.state()["active"])
+        self.assertEqual(self.stop("bye"), {})
+
+    def test_prompt_hook_leaves_other_sessions_task_alone(self):
+        self.prompt("keep going", session="a")
+        self.assertEqual(self.prompt("whiplash off", session="b")["reason"],
+                         "whiplash: no task of this session is active here.")
+        self.assertTrue(self.state()["active"])
+        self.prompt("keep trying", session="b")  # does not re-arm over a's task
+        self.assertEqual(self.state()["session_id"], "a")
+
+    def test_human_reply_resets_budget(self):
+        self.init("--max-nudges", "5")
+        self.write_plan("- [ ] a\n")
+        self.stop("x"); self.stop("x")
+        self.prompt("ok, use postgres")
+        st = self.state()
+        self.assertEqual((st["nudges"], st["status"], st["session_id"]), (0, "running", "s1"))
+
+    def test_new_auto_task_archives_finished_one(self):
+        self.init("--verify", "true")
+        self.write_plan("- [x] old task\n")
+        self.stop("<whiplash>DONE</whiplash>")
+        self.prompt("keep trying different directions to cut latency")
+        self.assertNotIn("old task", (self.dir / ".whiplash" / "PLAN.md").read_text())
+        self.assertTrue(list((self.dir / ".whiplash" / "archive").glob("*/PLAN.md")))
+
+    def notes(self, directions):
+        (self.dir / ".whiplash" / "NOTES.md").write_text(
+            "# Working notes\nsome facts\n- not a direction\n\n## Directions\n<!-- - ignored -->\n"
+            + "".join(f"- direction {i}: result\n" for i in range(directions)) + "\n## Other\n- nope\n")
+
+    def test_explore_done_requires_directions_and_time(self):
+        self.init("--explore", "--min-directions", "3", "--min-minutes", "0")
+        self.write_plan("- [x] a\n")
+        self.notes(2)
+        out = self.stop("Here is my research report.\n<whiplash>DONE</whiplash>")
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("2/3 directions", out["reason"])
+        self.notes(3)
+        out = self.stop("<whiplash>DONE</whiplash>")
+        self.assertNotIn("decision", out)
+        self.assertIn("explored 3 directions", self.state()["last_reason"])
+
+    def test_explore_min_minutes(self):
+        self.init("--explore", "--min-directions", "0", "--min-minutes", "30")
+        self.write_plan("- [x] a\n")
+        out = self.stop("<whiplash>DONE</whiplash>")
+        self.assertIn("0/30 minutes", out["reason"])
+
+    def test_explore_passing_verify_finishes_early(self):
+        self.init("--explore", "--min-directions", "9", "--min-minutes", "60", "--verify", "true")
+        self.write_plan("- [x] a\n")
+        self.assertNotIn("decision", self.stop("<whiplash>DONE</whiplash>"))
+        self.assertEqual(self.state()["status"], "done")
+
+    def test_explore_report_without_marker_is_pushed_to_new_directions(self):
+        self.init("--explore", "--min-directions", "4")
+        self.write_plan("- [x] a\n- [x] b\n- [x] c\n")
+        self.notes(3)
+        out = self.stop("这次换了三个方向。复算已通过，研究报告见链接。")
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("3/4 directions", out["reason"])
+        self.assertIn("genuinely different", out["reason"])
+
+
 if __name__ == "__main__":
     unittest.main()
