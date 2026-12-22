@@ -6,7 +6,6 @@
 
 <p>
   <a href="https://github.com/qw1840317740/whiplash/actions/workflows/test.yml"><img alt="tests" src="https://img.shields.io/github/actions/workflow/status/qw1840317740/whiplash/test.yml?style=flat-square&label=tests&logo=github"></a>
-  <a href="https://github.com/qw1840317740/whiplash/stargazers"><img alt="stars" src="https://img.shields.io/github/stars/qw1840317740/whiplash?style=flat-square&logo=github&color=ffb36b"></a>
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-7ee2a8?style=flat-square"></a>
   <img alt="python" src="https://img.shields.io/badge/python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white">
   <img alt="dependencies" src="https://img.shields.io/badge/dependencies-0-brightgreen?style=flat-square">
@@ -28,13 +27,13 @@
 
 ---
 
-## 🤔 它做什么
+## 它做什么
 
 agent 有时测试还红着就停了，或者没检查就说“做完了”。开启 whiplash 后，它每次想结束，hook 都会运行**你的命令**。没通过，就把输出交给它，让它继续干。
 
 它只做这一件事。你不主动开启，它什么都不做。
 
-## 📊 该不该用？
+## 该不该用？
 
 我们用一个[带隐藏评分的开放式研究任务](benchmarks/README.md)测过，whiplash **没有**让 agent 更容易找到答案：
 
@@ -52,7 +51,7 @@ agent 有时测试还红着就停了，或者没检查就说“做完了”。�
 
 <a id="quick-start"></a>
 
-## 🚀 快速开始
+## 快速开始
 
 ```bash
 claude plugin marketplace add qw1840317740/whiplash
@@ -72,7 +71,7 @@ claude plugin install whiplash@whiplash
 
 <a id="how-it-works"></a>
 
-## 🧠 工作原理
+## 工作原理
 
 agent 想结束这一轮时：
 
@@ -90,7 +89,7 @@ agent 不能关掉 whiplash，也不能替换验收命令。但它仍然可以�
 
 <a id="install"></a>
 
-## 📦 安装
+## 安装
 
 **Claude Code**：就是上面两条命令。升级：
 
@@ -114,7 +113,7 @@ claude plugin marketplace add qw1840317740/whiplash && claude plugin install whi
 
 <a id="configuration"></a>
 
-## ⚙️ 配置
+## 配置
 
 | `init` / `/whip` 参数 | 默认 | 含义 |
 |---|---|---|
@@ -135,7 +134,7 @@ python3 skills/whiplash/scripts/whiplash.py loop --agent claude --max-rounds 20 
 
 <a id="faq"></a>
 
-## ❓ 常见问题
+## 常见问题
 
 **会多花 token 吗？** 只有验收失败、需要继续干活时才会。没开启时，hook 什么都不做。
 
@@ -145,7 +144,7 @@ python3 skills/whiplash/scripts/whiplash.py loop --agent claude --max-rounds 20 
 
 **支持 Windows 吗？** 代码按跨平台写的，但还没在 Windows 上测过。
 
-## 🧪 开发
+## 开发
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -153,17 +152,7 @@ python3 -m unittest discover -s tests -v
 
 见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
-## ⭐ Star 趋势
 
-<a href="https://star-history.com/#qw1840317740/whiplash&Date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=qw1840317740/whiplash&type=Date&theme=dark">
-    <img alt="Star 趋势图" src="https://api.star-history.com/svg?repos=qw1840317740/whiplash&type=Date" width="600">
-  </picture>
-</a>
-
-## 📄 许可证
+## 许可证
 
 [MIT](LICENSE)。随便用，随便 fork，尽情挥鞭。
-
-<div align="center"><sub>如果 whiplash 帮你省掉了五十次“继续”，点个 ⭐ 能让更多人找到它。</sub></div>

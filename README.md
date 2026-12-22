@@ -6,7 +6,6 @@
 
 <p>
   <a href="https://github.com/qw1840317740/whiplash/actions/workflows/test.yml"><img alt="tests" src="https://img.shields.io/github/actions/workflow/status/qw1840317740/whiplash/test.yml?style=flat-square&label=tests&logo=github"></a>
-  <a href="https://github.com/qw1840317740/whiplash/stargazers"><img alt="stars" src="https://img.shields.io/github/stars/qw1840317740/whiplash?style=flat-square&logo=github&color=ffb36b"></a>
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-7ee2a8?style=flat-square"></a>
   <img alt="python" src="https://img.shields.io/badge/python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white">
   <img alt="dependencies" src="https://img.shields.io/badge/dependencies-0-brightgreen?style=flat-square">
@@ -28,13 +27,13 @@
 
 ---
 
-## 🤔 What it does
+## What it does
 
 Agents sometimes stop with tests still red, or say "done" without checking. With whiplash armed, every attempt to end the turn runs **your command**. If it fails, the agent gets the output and keeps working.
 
 It does that one thing. Nothing happens unless you ask for it.
 
-## 📊 Should you use it?
+## Should you use it?
 
 We tested whiplash on an [open-ended research task](benchmarks/README.md) with a hidden score, and it **did not** help the agent find the answer more often:
 
@@ -52,7 +51,7 @@ The samples are small. So:
 
 <a id="quick-start"></a>
 
-## 🚀 Quick start
+## Quick start
 
 ```bash
 claude plugin marketplace add qw1840317740/whiplash
@@ -72,7 +71,7 @@ Or say *"use whiplash: …"* and name the check.
 
 <a id="how-it-works"></a>
 
-## 🧠 How it works
+## How it works
 
 When the agent tries to end its turn:
 
@@ -90,7 +89,7 @@ The agent can't switch whiplash off or replace the command. It could still edit 
 
 <a id="install"></a>
 
-## 📦 Installation
+## Installation
 
 **Claude Code**: the two commands above. To update:
 
@@ -114,7 +113,7 @@ claude plugin marketplace add qw1840317740/whiplash && claude plugin install whi
 
 <a id="configuration"></a>
 
-## ⚙️ Configuration
+## Configuration
 
 | `init` / `/whip` flag | Default | Meaning |
 |---|---|---|
@@ -135,7 +134,7 @@ python3 skills/whiplash/scripts/whiplash.py loop --agent claude --max-rounds 20 
 
 <a id="faq"></a>
 
-## ❓ FAQ
+## FAQ
 
 **Does it use more tokens?** Only when the check fails, for the extra work. When nothing is armed, the hooks do nothing.
 
@@ -145,7 +144,7 @@ python3 skills/whiplash/scripts/whiplash.py loop --agent claude --max-rounds 20 
 
 **Windows?** Written to be portable, but not tested there yet.
 
-## 🧪 Development
+## Development
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -153,17 +152,7 @@ python3 -m unittest discover -s tests -v
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## ⭐ Star history
 
-<a href="https://star-history.com/#qw1840317740/whiplash&Date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=qw1840317740/whiplash&type=Date&theme=dark">
-    <img alt="Star history chart" src="https://api.star-history.com/svg?repos=qw1840317740/whiplash&type=Date" width="600">
-  </picture>
-</a>
-
-## 📄 License
+## License
 
 [MIT](LICENSE). Use it, fork it, crack the whip.
-
-<div align="center"><sub>If whiplash saved you from typing "continue" fifty times, a ⭐ helps others find it.</sub></div>
