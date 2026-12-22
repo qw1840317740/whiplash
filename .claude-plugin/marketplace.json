@@ -1,6 +1,6 @@
 {
   "name": "whiplash",
-  "description": "whiplash: keep Claude Code / Codex working until the task is verifiably done.",
+  "description": "whiplash: Claude Code / Codex can't stop until your check command passes.",
   "owner": {
     "name": "qw1840317740"
   },
@@ -8,7 +8,7 @@
     {
       "name": "whiplash",
       "source": "./",
-      "description": "Keep coding agents working until the task is verifiably done."
+      "description": "Claude Code / Codex can't stop until your check command passes."
     }
   ]
 }

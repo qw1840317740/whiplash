@@ -24,8 +24,7 @@ claude --plugin-dir . -p "…"
 Tests drive the real script as a subprocess, the same way the agents call it. Add a test for every
 behaviour change.
 
-## Good first contributions
+## Before adding a feature
 
-- Better detection of "permission-seeking" endings in more languages
-- Smarter progress fingerprints (e.g. test pass counts)
-- Real-world PLAN.md examples in `examples/`
+Show that it changes outcomes. `benchmarks/` has a task with a hidden holdout score. Compare against a plain
+prompt, and prefer removing things that make no difference.

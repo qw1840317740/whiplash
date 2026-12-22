@@ -1,5 +1,5 @@
 {
-  "description": "whiplash: block premature stops while a task is active, re-inject the task after compaction, and arm/disarm from the human's own words",
+  "description": "whiplash: rerun the check command when the agent tries to stop, remind it of the task after compaction, handle `whiplash off` / `whiplash status`",
   "hooks": {
     "Stop": [
       {

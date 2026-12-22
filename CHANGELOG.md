@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.0
+
+A [benchmark](benchmarks/README.md) showed no benefit from most of whiplash, so most of it is gone. The script went from 1053 to about 420 lines and the skill from 130 to about 25.
+
+### Removed (breaking)
+- Explore mode, PLAN.md checklist, NOTES.md directions, the `DONE` marker, `done-check`, `on`, `--notify`, `--no-blocked`, `--session`, `--force`, stall tuning and the deleted-tests check.
+- Auto-arming from phrases like "keep trying", and the `WHIPLASH_AUTO*` variables. Use `/whip` or ask for whiplash.
+
+### Changed
+- `--verify` is required. Passing it is the only way to finish.
+- `BLOCKED` is sent back twice before it is accepted, and is no longer advertised in every message. In tests, agents used it to declare a reachable target impossible.
+- A time limit of 180 minutes and a cap of 30 failed checks by default.
+- `loop` needs a verify command and runs it itself between sessions.
+
+### Fixed
+- Waiting for a background job no longer counts as stopping early.
+- The notice that a background job finished no longer counts as a human reply (it reset the limits).
+
 ## 0.3.0
 
 Fixes "it still did a bit and stopped" on open-ended tasks.
